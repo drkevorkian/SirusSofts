@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SirusSofts Gentoo/OpenRC hardening, v1.0.1.
+# SirusSofts Gentoo/OpenRC hardening, v1.0.2.
 # Usage: sudo bash harden-openrc.sh --plan | --apply | --verify
 # Repeat --apply after reboot. Never reboots, changes GPU drivers, or removes kernels.
 # First activation of distribution AppArmor profiles: use local Konsole.
@@ -306,9 +306,75 @@ if ! fail2ban-client -t; then
     if [[ -e "$state/backups/$runid$jail" ]]; then cp -a "$state/backups/$runid$jail" "$jail"; else rm -f "$jail"; fi
     die "Fail2ban config rejected; restored previous configuration"
 fi
-if rc-service fail2ban status >/dev/null 2>&1; then fail2ban-client reload; fi
-service_up fail2ban default
-fail2ban-client status sshd
+# OpenRC's start result is not proof that the daemon has bound its socket
+# or that the SSH jail is initialized. Bound every client request and retry.
+f2b_ready(){
+    local i
+    for ((i=1; i<=30; i++)); do
+        if timeout 3 fail2ban-client ping >/dev/null 2>&1 &&
+           timeout 3 fail2ban-client status sshd >/dev/null 2>&1; then
+            echo "PASS: Fail2ban socket and sshd jail ready (attempt $i)"
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+f2b_diagnostics(){
+    echo "=== FAIL2BAN DIAGNOSTICS ==="
+    rc-service fail2ban status || true
+    ps -eo pid,ppid,stat,comm | grep -Ei 'fail2ban|PID' || true
+    ls -ld /run/fail2ban /var/lib/fail2ban 2>&1 || true
+    ls -la /run/fail2ban/ 2>&1 || true
+    ss -xlpn | grep -i fail2ban || true
+    timeout 5 fail2ban-client ping || true
+    timeout 5 fail2ban-client status sshd || true
+    for f in /var/log/fail2ban.log /var/log/messages /var/log/daemon.log; do
+        if [[ -r "$f" ]]; then
+            echo "=== $f (recent Fail2ban lines) ==="
+            tail -n 300 "$f" | grep -i fail2ban | tail -n 50 || true
+        fi
+    done
+    echo "=== Recent AppArmor denials ==="
+    dmesg | grep -Ei 'apparmor="DENIED"' | tail -n 30 || true
+    echo "=== OpenRC init script ==="
+    cat /etc/init.d/fail2ban
+}
+[[ -x /etc/init.d/fail2ban ]] || die "OpenRC Fail2ban service missing"
+if rc-service fail2ban status >/dev/null 2>&1; then
+    if timeout 5 fail2ban-client ping >/dev/null 2>&1; then
+        if ! timeout 30 fail2ban-client reload; then
+            f2b_diagnostics
+            die "Fail2ban reload failed"
+        fi
+    else
+        echo "OpenRC reports started but socket unavailable; checking readiness"
+        if ! f2b_ready; then
+            f2b_diagnostics
+            echo "Attempting one OpenRC restart; no socket or PID file deletion"
+            if ! rc-service fail2ban restart; then
+                f2b_diagnostics
+                die "Fail2ban restart failed"
+            fi
+        else
+            if ! timeout 30 fail2ban-client reload; then
+                f2b_diagnostics
+                die "Fail2ban reload failed"
+            fi
+        fi
+    fi
+else
+    if ! rc-service fail2ban start; then
+        f2b_diagnostics
+        die "Fail2ban start failed"
+    fi
+fi
+if ! f2b_ready; then
+    f2b_diagnostics
+    die "Fail2ban control socket or sshd jail not ready; see diagnostics above"
+fi
+rc-update add fail2ban default
+timeout 5 fail2ban-client status sshd
 step aide
 install -d -m 0755 /etc/aide /etc/cron.d /usr/local/sbin
 aidecfg=/etc/aide/sirus-hardening.conf
