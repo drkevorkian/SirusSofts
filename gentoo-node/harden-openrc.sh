@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SirusSofts Gentoo/OpenRC hardening, v1.0.0.
+# SirusSofts Gentoo/OpenRC hardening, v1.0.1.
 # Usage: sudo bash harden-openrc.sh --plan | --apply | --verify
 # Repeat --apply after reboot. Never reboots, changes GPU drivers, or removes kernels.
 # First activation of distribution AppArmor profiles: use local Konsole.
@@ -8,7 +8,7 @@ umask 077
 export LC_ALL=C PAGER=cat SYSTEMD_PAGER=cat
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 mode=${1:---plan}
-[[ $# -le 1 && "$mode" =~ ^--(plan|apply|verify)$ ]] || { echo "Usage: $0 --plan|--apply|--verify"; exit 2; }
+[[ $# -le 2 && "$mode" =~ ^--(plan|apply|verify)$ && ( $# -lt 2 || "$2" == --debug ) ]] || { echo "Usage: $0 --plan|--apply|--verify [--debug]"; exit 2; }
 [[ $EUID == 0 ]] || { echo "Run with sudo bash $0 $mode"; exit 1; }
 [[ -f /etc/gentoo-release && -d /run/openrc ]] || { echo "Gentoo OpenRC required"; exit 1; }
 state=/var/lib/sirus-hardening
@@ -20,6 +20,10 @@ runid="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 log="$logs/$runid.log"
 exec > >(tee -a "$log") 2>&1
 stage=preflight
+if [[ "${2:-}" == --debug ]]; then
+    PS4='+ ${BASH_SOURCE##*/}:${LINENO}:${FUNCNAME[0]:-main}: '
+    set -x
+fi
 trap 'rc=$?; printf "FAIL stage=%s line=%s rc=%s command=%s\nLog: %s\n" "$stage" "$LINENO" "$rc" "$BASH_COMMAND" "$log" >&2; exit "$rc"' ERR
 trap 'rc=$?; printf "EXIT stage=%s rc=%s log=%s\n" "$stage" "$rc" "$log"' EXIT
 die(){ echo "FAIL [$stage]: $*" >&2; exit 1; }
@@ -39,6 +43,7 @@ service_up(){
     rc-update add "$svc" "$level"
     rc-service "$svc" status
 }
+bash -n "$0"
 kernel="$(uname -r)"
 cfg="/boot/config-$kernel"
 [[ "$kernel" == *-hardened ]] || die "Boot the Gentoo hardened kernel first (running $kernel)."
@@ -49,6 +54,7 @@ echo "PASS: hardened kernel $kernel and required KSPP config flags"
 lsm="$(cat /sys/kernel/security/lsm)"
 echo "Active LSM: $lsm"
 cat /proc/cmdline
+if grep -Eq "(^|[[:space:]])(nokaslr|init_on_alloc=0|init_on_free=0)([[:space:]]|$)" /proc/cmdline; then die "Kernel command line disables required hardening"; fi
 aa_active(){ [[ ",$(cat /sys/kernel/security/lsm)," == *,apparmor,* ]]; }
 packages=(sys-apps/apparmor sys-apps/apparmor-utils sec-policy/apparmor-profiles sys-process/audit net-firewall/nftables net-analyzer/fail2ban app-forensics/aide app-admin/syslog-ng sys-process/cronie)
 missing=()
@@ -128,6 +134,7 @@ fi
 step audit
 service_up auditd default
 auditctl -s
+[[ "$(auditctl -s | awk '$1=="enabled"{print $2}')" =~ ^[12]$ ]] || die "Kernel audit is not enabled"
 auditfile=/etc/audit/audit.rules
 [[ -f "$auditfile" ]] || die "Missing audit.rules"
 if ! grep -q '^# BEGIN SIRUS HARDENING$' "$auditfile"; then
@@ -153,10 +160,14 @@ auditctl -l
 step apparmor
 aa_active || die "AppArmor not active after reboot"
 if ! rc-service apparmor status; then
-    # SSH environment can be removed by sudo; inspect ancestors too.
-    if [[ -n "${SSH_CONNECTION:-}" ]] || ps -o comm= -p "$PPID" | grep -q sshd || pstree -s "$$" 2>/dev/null | grep -q sshd; then
-        die "Activate vendor AppArmor profiles from local Konsole, not SSH"
-    fi
+    # SSH environment can be removed by sudo; inspect the full process ancestry.
+    ancestor=$PPID
+    while [[ "$ancestor" =~ ^[0-9]+$ ]] && (( ancestor > 1 )); do
+        comm="$(cat /proc/$ancestor/comm 2>/dev/null || true)"
+        if [[ "$comm" == sshd* ]]; then die "Activate vendor AppArmor profiles from local Konsole, not SSH"; fi
+        ancestor="$(awk '$1=="PPid:"{print $2}' /proc/$ancestor/status 2>/dev/null || true)"
+    done
+    [[ -z "${SSH_CONNECTION:-}" ]] || die "Activate vendor AppArmor profiles from local Konsole, not SSH"
 fi
 service_up apparmor boot
 aa-status
@@ -359,5 +370,6 @@ fi
 echo "AIDE baseline retained; daily checks at 03:15. Never automatically accepts changes."
 step complete
 echo "PASS: all six security layers configured; check vendor AppArmor coverage and copy AIDE baseline to trusted offline storage."
+echo "Inspect $logs/auth.log and audit logs; custom service-specific AppArmor policies are not generated."
 echo "Run --verify for status. Log: $log. Backups: $state/backups/$runid"
 echo "Emergency firewall removal: rc-service sirus-hardening-firewall stop; rc-update del sirus-hardening-firewall default"
