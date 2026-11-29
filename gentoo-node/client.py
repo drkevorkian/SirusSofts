@@ -336,11 +336,19 @@ def gpu_devices(drm_root: Path = Path("/sys/class/drm"),
                 device_id = (device / "device").read_text(encoding="ascii").strip()
                 if re.fullmatch(r"0x[0-9a-fA-F]{4}", device_id):
                     sample["name"] += " (" + device_id.lower() + ")"
-            busy = device / "gpu_busy_percent"
-            if busy.is_file():
-                value = float(busy.read_text().strip())
-                if 0 <= value <= 100:
-                    sample["usage_pct"] = round(value, 1)
+        except (OSError, ValueError, UnicodeError):
+            pass
+
+        # Idle/suspended GPUs can return EBUSY from individual sysfs sensors.
+        # Never discard readable temperature or VRAM because another read failed.
+        try:
+            value = float((device / "gpu_busy_percent").read_text().strip())
+            if 0 <= value <= 100:
+                sample["usage_pct"] = round(value, 1)
+        except (OSError, ValueError, UnicodeError):
+            pass
+
+        try:
             # Drivers may export hwmon either under the PCI device or
             # through /sys/class/hwmon. Match the physical PCI device to
             # avoid using a CPU/motherboard sensor as the GPU temperature.
@@ -363,15 +371,19 @@ def gpu_devices(drm_root: Path = Path("/sys/class/drm"),
                     if -20 <= temperature <= 140:
                         sample["temp_c"] = round(temperature, 1)
                         break
-                except (OSError, ValueError):
+                except (OSError, ValueError, UnicodeError):
                     continue
-            for filename, field in (("mem_info_vram_used", "vram_used_bytes"),
-                                    ("mem_info_vram_total", "vram_total_bytes")):
-                value = device / filename
-                if value.is_file():
-                    sample[field] = max(0, int(value.read_text().strip()))
         except (OSError, ValueError, UnicodeError):
             pass
+
+        for filename, field in (("mem_info_vram_used", "vram_used_bytes"),
+                                ("mem_info_vram_total", "vram_total_bytes")):
+            try:
+                value = int((device / filename).read_text().strip())
+                if value >= 0:
+                    sample[field] = value
+            except (OSError, ValueError, UnicodeError):
+                continue
         return sample
 
     # PCI is canonical: the RX 590 must be listed even if no cardN DRM
