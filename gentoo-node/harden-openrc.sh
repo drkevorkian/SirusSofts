@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SirusSofts Gentoo/OpenRC hardening, v1.0.2.
+# SirusSofts Gentoo/OpenRC hardening, v1.0.3.
 # Usage: sudo bash harden-openrc.sh --plan | --apply | --verify
 # Repeat --apply after reboot. Never reboots, changes GPU drivers, or removes kernels.
 # First activation of distribution AppArmor profiles: use local Konsole.
@@ -14,8 +14,19 @@ mode=${1:---plan}
 state=/var/lib/sirus-hardening
 logs=/var/log/sirus-hardening
 install -d -m 0700 "$state" "$logs"
-exec 9>"$state/lock"
-flock -n 9 || { echo "Another hardening run is active"; exit 1; }
+# The supervising flock process owns the lock; child services never inherit it.
+if [[ "${SIRUS_LOCK_WRAPPED:-}" != 1 ]]; then
+    rc=0
+    flock --close --nonblock --conflict-exit-code 75 "$state/lock" env SIRUS_LOCK_WRAPPED=1 bash "$0" "$@" || rc=$?
+    if [[ "$rc" == 75 ]]; then
+        echo "Lock busy: check for an active installer or a descriptor inherited from v1.0.2 or earlier."
+        echo "Do NOT remove the lock file. Inspect: sudo fuser -v $state/lock"
+        echo "If no installer is active, a normal reboot releases inherited descriptors."
+        command -v fuser >/dev/null && fuser -v "$state/lock" || true
+    fi
+    exit "$rc"
+fi
+unset SIRUS_LOCK_WRAPPED
 runid="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 log="$logs/$runid.log"
 exec > >(tee -a "$log") 2>&1
@@ -375,6 +386,139 @@ if ! f2b_ready; then
 fi
 rc-update add fail2ban default
 timeout 5 fail2ban-client status sshd
+step kde-security-information
+# KDE's ExtraSoftwareData protocol: each executable emits exactly two lines.
+# Root checks run separately; GUI processes never invoke sudo.
+install -d -m 0755 /usr/local/libexec/sirus-hardening /etc/xdg /etc/cron.d /usr/local/sbin
+install -d -m 0755 /var/lib/sirus-security-info
+info=/usr/local/libexec/sirus-hardening
+backup "$info/report"
+cat > "$info/report" <<'REPORT'
+#!/bin/bash
+export LC_ALL=C
+key=${0##*/}
+case "$key" in
+    kspp) label="Gentoo KSPP";;
+    apparmor) label="AppArmor";;
+    auditd) label="Auditd";;
+    nftables) label="nftables";;
+    fail2ban) label="Fail2ban";;
+    aide) label="AIDE";;
+    *) printf 'Security:\nUnknown provider\n'; exit 0;;
+esac
+value="Not yet verified"
+snapshot=/var/lib/sirus-security-info/status
+if [[ -r "$snapshot" ]]; then
+    boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+    saved="$(sed -n 's/^boot=//p' "$snapshot")"
+    stamp="$(sed -n 's/^time=//p' "$snapshot")"
+    now="$(date +%s)"
+    if [[ -n "$boot" && "$boot" == "$saved" && "$stamp" =~ ^[0-9]+$ ]] && (( now >= stamp && now-stamp <= 600 )); then
+        value="$(sed -n "s/^$key=//p" "$snapshot" | head -n 1)"
+        value=${value:-Not yet verified}
+    else
+        value="Awaiting fresh status (up to 5 minutes)"
+    fi
+fi
+printf '%s:\n%s\n' "$label" "$value"
+REPORT
+chmod 0755 "$info/report"
+for name in kspp apparmor auditd nftables fail2ban aide; do
+    ln -sfn report "$info/$name"
+done
+refresh=/usr/local/sbin/sirus-security-info-refresh
+backup "$refresh"
+cat > "$refresh" <<'REFRESH'
+#!/bin/bash
+set -u
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+dir=/var/lib/sirus-security-info
+tmp="$(mktemp "$dir/.status.XXXXXX")" || exit 1
+trap 'rm -f "$tmp"' EXIT
+kernel="$(uname -r)"
+cfg=/boot/config-$kernel
+kspp="Not verified"
+if [[ "$kernel" == *-hardened && -r "$cfg" ]]; then
+    kspp="Verified hardened kernel"
+    for flag in AUDIT AUDITSYSCALL SECURITY_APPARMOR SECURITY_YAMA SECCOMP HARDENED_USERCOPY STACKPROTECTOR_STRONG RANDOMIZE_BASE STRICT_KERNEL_RWX STRICT_MODULE_RWX INIT_ON_ALLOC_DEFAULT_ON INIT_ON_FREE_DEFAULT_ON SLAB_FREELIST_HARDENED; do
+        grep -qx "CONFIG_$flag=y" "$cfg" || kspp="Required kernel flag missing"
+    done
+    if grep -Eq '(^|[[:space:]])(nokaslr|init_on_alloc=0|init_on_free=0)([[:space:]]|$)' /proc/cmdline; then kspp="Boot override disables hardening"; fi
+fi
+aa="Inactive or unavailable"
+if grep -qw apparmor /sys/kernel/security/lsm 2>/dev/null; then
+    out="$(timeout 8 aa-status 2>/dev/null || true)"
+    count="$(awk '/profiles are in enforce mode/{print $1;exit}' <<<"$out")"
+    if [[ "$count" =~ ^[0-9]+$ ]]; then aa="$count enforcing profiles loaded"; else aa="Kernel active; policy status unavailable"; fi
+fi
+audit="Inactive or unavailable"
+out="$(timeout 5 auditctl -s 2>/dev/null || true)"
+enabled="$(awk '$1=="enabled"{print $2}' <<<"$out")"
+pid="$(awk '$1=="pid"{print $2}' <<<"$out")"
+lost="$(awk '$1=="lost"{print $2}' <<<"$out")"
+if [[ "$enabled" =~ ^[12]$ && "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then audit="Active; lost events: ${lost:-unknown}"; fi
+fw="Managed policy inactive"
+if out="$(timeout 5 nft list table inet sirus_hardening 2>/dev/null)" && grep -Eq 'hook input.*policy drop' <<<"$out"; then fw="Active; default-deny inbound"; fi
+f2b="SSH jail not ready"
+if timeout 5 fail2ban-client ping >/dev/null 2>&1 && timeout 5 fail2ban-client status sshd >/dev/null 2>&1; then f2b="Active; SSH jail responding"; fi
+aide="Baseline missing"
+if [[ -s /var/lib/sirus-hardening/aide.db ]]; then
+    aide="Baseline present"
+    if [[ -r /var/log/sirus-hardening/aide-last.log ]]; then
+        last="$(stat -c %y /var/log/sirus-hardening/aide-last.log 2>/dev/null | cut -d. -f1)"
+        aide="Baseline present; last report: ${last:-unknown}"
+    fi
+fi
+{
+    printf 'boot=%s\ntime=%s\n' "$(cat /proc/sys/kernel/random/boot_id)" "$(date +%s)"
+    printf 'kspp=%s\napparmor=%s\nauditd=%s\nnftables=%s\nfail2ban=%s\naide=%s\n' "$kspp" "$aa" "$audit" "$fw" "$f2b" "$aide"
+} > "$tmp"
+chmod 0644 "$tmp"
+mv -f "$tmp" "$dir/status"
+REFRESH
+chmod 0755 "$refresh"
+bash -n "$refresh"
+bash -n "$info/report"
+kcfg=/etc/xdg/kcm-about-distrorc
+backup "$kcfg"
+python3 - "$kcfg" "$info" <<'PY'
+import pathlib, sys, re, os, tempfile
+p=pathlib.Path(sys.argv[1]); base=sys.argv[2]
+s=p.read_text() if p.exists() else ""
+lines=s.splitlines()
+general=[i for i,l in enumerate(lines) if l.strip()=="[General]"]
+if len(general)>1: raise SystemExit("Duplicate [General] sections; review KInfoCenter config")
+if not general:
+    lines.extend(["","[General]"])
+    general=[len(lines)-1]
+start=general[0]+1
+end=next((i for i in range(start,len(lines)) if lines[i].lstrip().startswith("[")),len(lines))
+hits=[i for i in range(start,end) if re.match(r"^\s*ExtraSoftwareData\s*=",lines[i])]
+if len(hits)>1: raise SystemExit("Duplicate ExtraSoftwareData keys")
+new=[base+"/"+k for k in ("kspp","apparmor","auditd","nftables","fail2ban","aide")]
+if hits:
+    i=hits[0]; old=lines[i].split("=",1)[1].split(";")
+    lines[i]="ExtraSoftwareData="+";".join(dict.fromkeys([x for x in old if x]+new))
+else:
+    lines.insert(end,"ExtraSoftwareData="+";".join(new))
+data="\n".join(lines).lstrip("\n")+"\n"
+if data!=s:
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".sirus-kinfo.")
+    with os.fdopen(fd,"w") as f: f.write(data)
+    os.chmod(tmp,0o644)
+    os.replace(tmp,p)
+PY
+croninfo=/etc/cron.d/sirus-security-info
+backup "$croninfo"
+printf 'SHELL=/bin/bash\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\n*/5 * * * * root /usr/local/sbin/sirus-security-info-refresh\n' > "$croninfo"
+chmod 0644 "$croninfo"
+"$refresh"
+for name in kspp apparmor auditd nftables fail2ban aide; do
+    out="$(su -s /bin/sh nobody -c "$info/$name")"
+    [[ "$(wc -l <<<"$out")" == 2 ]] || die "Invalid KDE provider: $name"
+    printf '%s\n' "$out"
+done
 step aide
 install -d -m 0755 /etc/aide /etc/cron.d /usr/local/sbin
 aidecfg=/etc/aide/sirus-hardening.conf
@@ -434,6 +578,8 @@ if [[ ! -s "$state/aide.db" ]]; then
     mv -n "$state/aide.db.new" "$state/aide.db"
 fi
 echo "AIDE baseline retained; daily checks at 03:15. Never automatically accepts changes."
+/usr/local/sbin/sirus-security-info-refresh
+echo "KDE: close and reopen Info Center / About this System. Status refreshes every five minutes."
 step complete
 echo "PASS: all six security layers configured; check vendor AppArmor coverage and copy AIDE baseline to trusted offline storage."
 echo "Inspect $logs/auth.log and audit logs; custom service-specific AppArmor policies are not generated."
