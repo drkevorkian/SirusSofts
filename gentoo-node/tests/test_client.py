@@ -268,4 +268,42 @@ class DelegationTests(unittest.TestCase):
             self.assertIsNone(result[0]["temp_c"])
             self.assertIsNone(result[0]["vram_total_bytes"])
 
+    def test_amd_sensor_ebusy_preserves_independent_vram_readings(self):
+        import errno
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pci = root / "pci"
+            card = pci / "0000:03:00.0"
+            hwmon = card / "hwmon" / "hwmon2"
+            hwmon.mkdir(parents=True)
+            for name, value in (("vendor", "0x1002"), ("class", "0x030000"),
+                                ("device", "0x67b1"), ("gpu_busy_percent", "0"),
+                                ("mem_info_vram_total", "8589934592"),
+                                ("mem_info_vram_used", "4239360")):
+                (card / name).write_text(value)
+            (hwmon / "temp1_input").write_text("40000")
+            original_read = Path.read_text
+            for failures in (
+                {"gpu_busy_percent", "temp1_input"},
+                {"mem_info_vram_used"},
+                {"mem_info_vram_total"},
+            ):
+                with self.subTest(failures=failures):
+                    def read_sensor(path, *args, **kwargs):
+                        if path.name in failures:
+                            raise OSError(errno.EBUSY, "Device or resource busy")
+                        return original_read(path, *args, **kwargs)
+                    with patch.object(Path, "read_text", read_sensor), \
+                         patch.object(client, "pci_model", return_value=None), \
+                         patch.object(client, "nvidia_smi_samples", return_value=[]), \
+                         patch.object(client, "nvml_samples", return_value=[]):
+                        result = client.gpu_devices(root / "no-drm", pci)
+                    self.assertEqual(len(result), 1)
+                    gpu = result[0]
+                    self.assertEqual(gpu["usage_pct"], None if "gpu_busy_percent" in failures else 0.0)
+                    self.assertEqual(gpu["temp_c"], None if "temp1_input" in failures else 40.0)
+                    self.assertEqual(gpu["vram_used_bytes"], None if "mem_info_vram_used" in failures else 4239360)
+                    self.assertEqual(gpu["vram_total_bytes"], None if "mem_info_vram_total" in failures else 8589934592)
+
 if __name__=="__main__":unittest.main()
