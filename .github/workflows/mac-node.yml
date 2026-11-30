@@ -38,3 +38,6 @@ jobs:
           php -l CMS/app/admin.php
           php -l CMS/index.php
           php CMS/tests/node_registry_test.php
+          php -l CMS/app/site.php
+          php CMS/tests/smoke.php
+          node --check CMS/assets/cms.js

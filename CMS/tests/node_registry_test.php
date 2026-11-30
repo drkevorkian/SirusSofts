@@ -124,6 +124,19 @@ try {
     nodeCheck(SirusNodeRegistry::publicStatuses($dir.'/nodes.sqlite',$now+43201) === [
         ['name'=>'gentoo-home','state'=>'overdue'],['name'=>'mac-research-01','state'=>'overdue']
     ],'Offline nodes remain listed');
+    $directory=SirusNodeRegistry::publicStatuses($dir.'/nodes.sqlite',$now,true);
+    nodeCheck($directory[0]['role']==='AI and knowledge compute node','Public compute description');
+    nodeCheck($directory[1]['role']==='Mac research node','Public Mac description');
+    foreach ($directory as $entry) {
+        nodeCheck(array_keys($entry)===['name','state','role','description'],'Directory exposes only public fields');
+    }
+    $controller=$data;
+    $controller['node_id']='xeon-controller-01';
+    $controller['nonce']=bin2hex(random_bytes(16));
+    $controllerBody=json_encode($controller,JSON_THROW_ON_ERROR);
+    $registry->acceptHeartbeat($controllerBody,hash_hmac('sha256',$controllerBody,$key),fn(string $id):string=>$id==='xeon-controller-01'?$key:'',$now);
+    $directory=SirusNodeRegistry::publicStatuses($dir.'/nodes.sqlite',$now,true);
+    nodeCheck($directory[2]['role']==='Infrastructure controller','Public controller description');
     $reported=$registry->getNode('mac-research-01',$now)['metrics'];
     nodeCheck($reported['gpus'][0]['memory_kind']==='shared' &&
               $reported['mac']['cpu_speed_limit_pct']===100,

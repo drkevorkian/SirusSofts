@@ -75,6 +75,11 @@ check(!str_contains((string)$home,'name="password"'),'Public homepage has no log
 check(str_contains((string)$home,'data-public-node-strip'),'Public homepage includes the node footer');
 ob_start();cms_public_about($db);$about=ob_get_clean();
 check(!str_contains((string)$about,'data-public-node-strip'),'Node footer appears only on homepage');
+check(str_contains((string)$home,'href="/infrastructure"'),'Homepage links public infrastructure');
+check(!cms_safe_slug('infrastructure'),'Public infrastructure route reserved');
+ob_start();cms_public_infrastructure($db);$directory=ob_get_clean();
+check(str_contains((string)$directory,'Registered nodes'),'Public infrastructure renders without admin login');
+check(!str_contains((string)$directory,'name="password"'),'Public infrastructure has no login form');
 $db->prepare('INSERT INTO cms_pages(slug,title,body,state,created_at,updated_at) VALUES(?,?,?,?,?,?)')
     ->execute(['readme','Read Me','Page text','published',$now,$now]);
 check(cms_page($db,'readme',true)!==null,'Public CMS page query');

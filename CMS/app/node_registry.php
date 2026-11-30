@@ -284,7 +284,7 @@ final class SirusNodeRegistry
     }
 
     /** Public projection: open an existing private registry read-only; never read telemetry or keys. */
-    public static function publicStatuses(string $path, ?int $now = null): array
+    public static function publicStatuses(string $path, ?int $now = null, bool $includeRoles = false): array
     {
         $now ??= time();
         $public = realpath(dirname(__DIR__));
@@ -299,18 +299,50 @@ final class SirusNodeRegistry
             PDO::SQLITE_ATTR_OPEN_FLAGS => PDO::SQLITE_OPEN_READONLY,
         ]);
         $db->exec('PRAGMA busy_timeout=1000');
-        $rows = $db->query('SELECT node_id,last_seen FROM node_status ORDER BY node_id')->fetchAll();
+        $fields = $includeRoles ? 'node_id,last_seen,os,capabilities_json' : 'node_id,last_seen';
+        $rows = $db->query('SELECT '.$fields.' FROM node_status ORDER BY node_id')->fetchAll();
         $statuses = [];
         foreach ($rows as $row) {
             $id = (string)$row['node_id'];
             if (!self::id($id)) continue;
             $age = $now - (int)$row['last_seen'];
-            $statuses[] = [
+            $status = [
                 'name' => $id,
                 'state' => $age <= 180 ? 'online' : ($age > 43200 ? 'overdue' : 'offline'),
             ];
+            if ($includeRoles) {
+                $caps = json_decode($row['capabilities_json'], true);
+                $status += self::publicRole($id, (string)$row['os'], is_array($caps) ? $caps : []);
+            }
+            $statuses[] = $status;
         }
         return $statuses;
+    }
+
+    /** Public editorial descriptions; never publish raw telemetry or service lists. */
+    private static function publicRole(string $id, string $os, array $caps): array
+    {
+        if ($id === 'xeon-controller-01') return [
+            'role'=>'Infrastructure controller',
+            'description'=>'Dedicated server for infrastructure coordination and health monitoring. Planned responsibilities include defensive security monitoring; heartbeat status does not establish that security services are active.',
+        ];
+        if ($id === 'gentoo-home') return [
+            'role'=>'AI and knowledge compute node',
+            'description'=>'Supports local AI computation, technical-document research and indexing. Individual workloads may be paused or unavailable.',
+        ];
+        if ($id === 'mac-research-01' || $os === 'macos') return [
+            'role'=>'Mac research node',
+            'description'=>'Supports background research, document processing and delegated compute tasks on macOS when configured.',
+        ];
+        $compute = in_array('compute', $caps, true);
+        $index = in_array('index', $caps, true);
+        if ($compute && $index) return [
+            'role'=>'Compute and indexing node',
+            'description'=>'Reports compute and indexing capabilities to support distributed processing and knowledge organization.',
+        ];
+        if ($compute) return ['role'=>'Compute node','description'=>'Reports compute capability for delegated processing tasks.'];
+        if ($index) return ['role'=>'Indexing node','description'=>'Reports indexing capability for organizing research and documents.'];
+        return ['role'=>'Registered node','description'=>'Participates in the infrastructure registry. A public workload description has not yet been assigned.'];
     }
 
     /** Queues metadata only. There is deliberately no remote command executor. */

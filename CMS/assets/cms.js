@@ -90,7 +90,7 @@
         url.protocol !== "http:") return null;
     const path = url.pathname;
     // Executable applications keep their own document lifecycle.
-    const cmsRoute = path === "/" || path === "/projects" || path === "/about" ||
+    const cmsRoute = path === "/" || path === "/projects" || path === "/about" || path === "/infrastructure" ||
       /^\/pages\/[a-z][a-z0-9-]+$/.test(path) ||
       /^\/projects\/[a-z][a-z0-9-]+$/.test(path) ||
       path === "/admin" || path.startsWith("/admin/") ||
