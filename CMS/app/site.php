@@ -208,17 +208,17 @@ function cms_public_infrastructure(PDO $db): void {
       <p>Meet the machines behind our software, AI and research.</p>
     </section>
     <section class="section-block">
-      <div class="section-heading"><div><h2>Registered nodes</h2>
-      <p>Each node has a distinct purpose. Status reflects its latest heartbeat, not the availability of every service.</p></div>
+      <div class="section-heading"><div><h2>Registered nodes and public coordinator</h2>
+      <p>Worker status reflects the latest heartbeat, not the availability of every service.</p></div>
       <a class="inline-link" href="/infrastructure" data-full-navigation>Refresh status ↻</a></div>
       <div class="public-node-legend"><span><i class="public-node-light is-online" aria-hidden="true"></i> Online</span>
         <span><i class="public-node-light is-offline" aria-hidden="true"></i> Offline</span>
         <span><i class="public-node-light is-overdue" aria-hidden="true"></i> Offline over 12 hours</span></div>
       <?php if($nodes===null || !$nodes):?>
         <p class="empty-state"><?=$nodes===null?'Node status is currently unavailable.':'No nodes have registered yet.'?></p>
-      <?php else:?>
+      <?php endif;?>
         <div class="public-infrastructure-grid">
-        <?php foreach($nodes as $node):
+        <?php foreach($nodes??[] as $node):
             $state=$node['state'];
             $label=['online'=>'Online','offline'=>'Offline','overdue'=>'Offline for more than 12 hours'][$state];?>
           <article class="content-panel public-infrastructure-card">
@@ -228,12 +228,13 @@ function cms_public_infrastructure(PDO $db): void {
             <p><?=cms_esc($node['description'])?></p>
           </article>
         <?php endforeach;?>
+          <article class="content-panel public-infrastructure-card public-coordinator-card">
+            <div class="public-node"><span class="public-node-light is-unmonitored" aria-hidden="true"></span>Public gateway · heartbeat not tracked</div>
+            <h3>Public Ubuntu VPS</h3>
+            <strong>Website and application gateway</strong>
+            <p>Hosts SirusSofts.com, serves the public CMS and application gateway, and coordinates access to the distributed compute and research platform.</p>
+          </article>
         </div>
-      <?php endif;?>
-    </section>
-    <section class="content-panel"><div class="eyebrow">PUBLIC COORDINATOR</div>
-      <h2>Website and application gateway</h2>
-      <p>The public server hosts SirusSofts.com and coordinates access to the platform. Its website role is described separately from registered worker heartbeat status.</p>
     </section>
     <?php cms_layout_end($db);
 }

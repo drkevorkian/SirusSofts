@@ -80,6 +80,9 @@ check(!cms_safe_slug('infrastructure'),'Public infrastructure route reserved');
 ob_start();cms_public_infrastructure($db);$directory=ob_get_clean();
 check(str_contains((string)$directory,'Registered nodes'),'Public infrastructure renders without admin login');
 check(!str_contains((string)$directory,'name="password"'),'Public infrastructure has no login form');
+check(str_contains((string)$directory,'Public Ubuntu VPS'),'Coordinator card is rendered even when worker registry is unavailable');
+check((bool)preg_match('~<div class="public-infrastructure-grid">.*<article class="content-panel public-infrastructure-card public-coordinator-card">.*Public Ubuntu VPS.*</article>\s*</div>~s',(string)$directory),'Coordinator uses the same grid as registered workers');
+check(str_contains((string)$directory,'heartbeat not tracked'),'Coordinator never claims worker heartbeat status');
 $db->prepare('INSERT INTO cms_pages(slug,title,body,state,created_at,updated_at) VALUES(?,?,?,?,?,?)')
     ->execute(['readme','Read Me','Page text','published',$now,$now]);
 check(cms_page($db,'readme',true)!==null,'Public CMS page query');
