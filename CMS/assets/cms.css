@@ -401,3 +401,14 @@ html:is([data-theme="ghost"],[data-theme="parchment"]) .node-state.is-offline{co
 .ai-profile{background:var(--panel-alt);border:1px solid var(--stroke);border-radius:12px;padding:16px}
 .ai-profile label{display:block;margin:12px 0}
 .admin-panel input[type=checkbox]{width:auto;min-height:0;margin-right:8px}
+
+/* Public homepage node lights: horizontal, compact, and theme independent. */
+.public-node-strip{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;
+  gap:8px 22px;padding-top:14px;padding-bottom:14px;border-top:1px solid var(--stroke)}
+.public-node{display:inline-flex;align-items:center;gap:7px;font-size:12px;white-space:nowrap;color:var(--muted)}
+.public-node-message{font-size:12px;color:var(--muted)}
+.public-node-light{display:inline-block;flex:0 0 9px;width:9px;height:9px;border-radius:50%;background:#ef4444}
+.public-node-light.is-online{background:#22c55e}
+.public-node-light.is-overdue{animation:public-node-blink 1s steps(1,end) infinite}
+@keyframes public-node-blink{0%,100%{opacity:1}50%{opacity:.2}}
+@media(prefers-reduced-motion:reduce){.public-node-light.is-overdue{animation:none;outline:1px solid #ef4444;outline-offset:2px}}

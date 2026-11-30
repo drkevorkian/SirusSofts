@@ -24,6 +24,15 @@ try {
     nodeCheck($result['accepted'] === true, 'Signed heartbeat accepted');
     nodeCheck($registry->getNode('gentoo-home', $now)['health'] === 'online', 'Online node');
     nodeCheck($registry->getNode('gentoo-home', $now+600)['health'] === 'offline', 'Node interruption detected');
+    foreach ([0=>'online',180=>'online',181=>'offline',43200=>'offline',43201=>'overdue'] as $offset=>$state) {
+        nodeCheck(SirusNodeRegistry::publicStatuses($dir.'/nodes.sqlite',$now+$offset)
+            === [['name'=>'gentoo-home','state'=>$state]], 'Public status boundary '.$offset);
+    }
+    try {
+        SirusNodeRegistry::publicStatuses($dir.'/missing.sqlite',$now);
+        throw new RuntimeException('Public status opened missing registry');
+    } catch (InvalidArgumentException $expected) {}
+    nodeCheck(!file_exists($dir.'/missing.sqlite'),'Public reader never creates registry');
     try {
         $registry->acceptHeartbeat($body, $sig, $resolve, $now);
         throw new RuntimeException('Replay accepted');
@@ -109,6 +118,12 @@ try {
     $macData['nonce']=bin2hex(random_bytes(16));
     $macV2=json_encode($macData,JSON_THROW_ON_ERROR);
     $registry->acceptHeartbeat($macV2,hash_hmac('sha256',$macV2,$key),$macResolver,$now);
+    nodeCheck(SirusNodeRegistry::publicStatuses($dir.'/nodes.sqlite',$now) === [
+        ['name'=>'gentoo-home','state'=>'online'],['name'=>'mac-research-01','state'=>'online']
+    ],'Public projection includes all recorded nodes without telemetry');
+    nodeCheck(SirusNodeRegistry::publicStatuses($dir.'/nodes.sqlite',$now+43201) === [
+        ['name'=>'gentoo-home','state'=>'overdue'],['name'=>'mac-research-01','state'=>'overdue']
+    ],'Offline nodes remain listed');
     $reported=$registry->getNode('mac-research-01',$now)['metrics'];
     nodeCheck($reported['gpus'][0]['memory_kind']==='shared' &&
               $reported['mac']['cpu_speed_limit_pct']===100,
