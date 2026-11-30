@@ -283,6 +283,36 @@ final class SirusNodeRegistry
         return $rows;
     }
 
+    /** Public projection: open an existing private registry read-only; never read telemetry or keys. */
+    public static function publicStatuses(string $path, ?int $now = null): array
+    {
+        $now ??= time();
+        $public = realpath(dirname(__DIR__));
+        if (!str_starts_with($path, '/') || str_contains($path, "\0") ||
+            is_link($path) || !is_file($path) || ($real = realpath($path)) === false ||
+            ($public !== false && str_starts_with($real, $public . '/'))) {
+            throw new InvalidArgumentException('Private node registry unavailable');
+        }
+        $db = new PDO('sqlite:' . $real, null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::SQLITE_ATTR_OPEN_FLAGS => PDO::SQLITE_OPEN_READONLY,
+        ]);
+        $db->exec('PRAGMA busy_timeout=1000');
+        $rows = $db->query('SELECT node_id,last_seen FROM node_status ORDER BY node_id')->fetchAll();
+        $statuses = [];
+        foreach ($rows as $row) {
+            $id = (string)$row['node_id'];
+            if (!self::id($id)) continue;
+            $age = $now - (int)$row['last_seen'];
+            $statuses[] = [
+                'name' => $id,
+                'state' => $age <= 180 ? 'online' : ($age > 43200 ? 'overdue' : 'offline'),
+            ];
+        }
+        return $statuses;
+    }
+
     /** Queues metadata only. There is deliberately no remote command executor. */
     public function assignWorkload(string $id, string $nodeId, string $projectId, string $kind): void
     {

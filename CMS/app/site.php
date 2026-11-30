@@ -92,14 +92,57 @@ function cms_layout_start(PDO $db,string $title,bool $admin=false): void {
 <main class="shell page-main">
 <?php
 }
-function cms_layout_end(PDO $db): void {
+/** Only node IDs and three-state health are public; private registry failures are nonfatal. */
+function cms_public_node_statuses(): ?array {
+    try {
+        require_once __DIR__.'/node_registry.php';
+        $path=getenv('SIRUS_NODE_REGISTRY_FILE') ?: cms_private_directory().'/nodes/registry.sqlite3';
+        $real=realpath($path);
+        $site=cms_site_root();
+        if($real===false || $real===$site || str_starts_with($real,$site.'/')) return null;
+        return SirusNodeRegistry::publicStatuses($path);
+    } catch(Throwable $error) {
+        error_log('Sirus public node status unavailable: '.get_class($error));
+        return null;
+    }
+}
+function cms_public_node_status_json(): never {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    if(!in_array($_SERVER['REQUEST_METHOD']??'GET',['GET','HEAD'],true)){
+        http_response_code(405);
+        header('Allow: GET, HEAD');
+        echo '{"ok":false}';
+        exit;
+    }
+    $nodes=cms_public_node_statuses();
+    if($nodes===null)http_response_code(503);
+    echo json_encode(['ok'=>$nodes!==null,'nodes'=>$nodes??[]],JSON_THROW_ON_ERROR);
+    exit;
+}
+function cms_public_node_strip(): void {
+    $nodes=cms_public_node_statuses();
+    ?>
+<div class="shell public-node-strip" data-public-node-strip role="group" aria-label="Registered node status">
+  <?php if($nodes===null || !$nodes):?>
+    <span class="public-node-message"><?=$nodes===null?'Node status unavailable':'No registered nodes'?></span>
+  <?php else: foreach($nodes as $node):
+    $state=$node['state'];
+    $label=['online'=>'Online','offline'=>'Offline','overdue'=>'Offline for more than 12 hours'][$state];
+    ?>
+    <span class="public-node" title="<?=cms_esc($label)?>"><span class="public-node-light is-<?=cms_esc($state)?>" role="img" aria-label="<?=cms_esc($label)?>"></span><?=cms_esc($node['name'])?></span>
+  <?php endforeach; endif;?>
+</div>
+    <?php
+}
+function cms_layout_end(PDO $db,bool $showNodes=false): void {
     $home=cms_project_host_slug(cms_request_host())===null?'':'https://'.cms_root_domain();
     ?>
 </main>
 <footer class="site-footer"><div class="shell footer-row">
   <span><?=cms_esc(cms_setting($db,'footer'))?></span>
   <span><a href="<?=$home?>/projects">Explore projects</a> <span class="footer-divider">·</span> <a href="https://sirussofts.com/Gentoo/AI/">AI</a> <span class="footer-divider">·</span> <a href="https://sirussofts.com/admin">Account</a></span>
-</div></footer></div></body></html>
+</div><?php if($showNodes)cms_public_node_strip();?></footer></div></body></html>
 <?php
 }
 function cms_project_card(array $project): void {
@@ -153,7 +196,7 @@ function cms_public_home(PDO $db): void {
       <p>Each published project can have its own directory and subdomain. The SirusSofts homepage stays open to everyone; project administration stays private.</p>
     </section>
     <?php
-    cms_layout_end($db);
+    cms_layout_end($db,true);
 }
 function cms_public_catalog(PDO $db): void {
     $projects=cms_public_directory_projects($db);

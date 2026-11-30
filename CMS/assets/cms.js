@@ -3,6 +3,61 @@
   "use strict";
   let pending = null;
   let draggedProject = null;
+  let statusRequest = null;
+  const statusLabels = {online:"Online",offline:"Offline",overdue:"Offline for more than 12 hours"};
+
+  function nodeMessage(strip, message) {
+    const text = document.createElement("span");
+    text.className = "public-node-message";
+    text.textContent = message;
+    strip.replaceChildren(text);
+  }
+  async function refreshNodeStatus() {
+    const strip = document.querySelector("[data-public-node-strip]");
+    if (!strip || statusRequest || document.hidden) return;
+    const controller = new AbortController();
+    statusRequest = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch("/node-status.json", {
+        credentials:"omit",cache:"no-store",signal:controller.signal
+      });
+      if (!response.ok) throw new Error("Node status unavailable");
+      const data = await response.json();
+      if (data.ok !== true || !Array.isArray(data.nodes)) throw new Error("Invalid node status");
+      const items = data.nodes.map(node => {
+        if (!node || typeof node.name !== "string" || !/^[a-z][a-z0-9-]{1,63}$/.test(node.name) ||
+            !Object.prototype.hasOwnProperty.call(statusLabels,node.state))
+          throw new Error("Invalid node record");
+        const item = document.createElement("span");
+        item.className = "public-node";
+        item.title = statusLabels[node.state];
+        const light = document.createElement("span");
+        light.className = "public-node-light is-" + node.state;
+        light.setAttribute("role","img");
+        light.setAttribute("aria-label",statusLabels[node.state]);
+        item.append(light,document.createTextNode(node.name));
+        return item;
+      });
+      if (!strip.isConnected) return;
+      if (items.length) {
+        // Keep an unchanged DOM so blinking lights do not restart every poll.
+        const same = items.length === strip.children.length &&
+          items.every((item,i) => item.isEqualNode(strip.children[i]));
+        if (!same) strip.replaceChildren(...items);
+      } else nodeMessage(strip,"No registered nodes");
+    } catch (_) {
+      if (strip.isConnected) nodeMessage(strip,"Node status unavailable");
+    } finally {
+      window.clearTimeout(timeout);
+      if (statusRequest === controller) statusRequest = null;
+    }
+  }
+  window.setInterval(refreshNodeStatus,30000);
+  document.addEventListener("sirus:navigated",refreshNodeStatus);
+  document.addEventListener("visibilitychange",() => {
+    if (!document.hidden) refreshNodeStatus();
+  });
 
   function refreshProjectOrder() {
     const form = document.querySelector("[data-project-order-form]");
@@ -60,11 +115,13 @@
       const parsed = new DOMParser().parseFromString(await response.text(), "text/html");
       // SPA navigation does not execute new script tags. When the deployed
       // JS version differs, perform a full load instead of keeping stale code.
-      const currentRuntime = document.querySelector('script[src^="/assets/live.js"]')?.getAttribute("src");
-      const incomingRuntime = parsed.querySelector('script[src^="/assets/live.js"]')?.getAttribute("src");
-      if (currentRuntime && incomingRuntime && currentRuntime !== incomingRuntime) {
-        window.location.assign(url.href);
-        return;
+      for (const asset of ["live.js","cms.js"]) {
+        const currentRuntime = document.querySelector('script[src^="/assets/'+asset+'"]')?.getAttribute("src");
+        const incomingRuntime = parsed.querySelector('script[src^="/assets/'+asset+'"]')?.getAttribute("src");
+        if (currentRuntime && incomingRuntime && currentRuntime !== incomingRuntime) {
+          window.location.assign(url.href);
+          return;
+        }
       }
       const incoming = parsed.querySelector("main.page-main");
       const current = document.querySelector("main.page-main");

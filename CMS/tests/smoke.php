@@ -72,6 +72,9 @@ ob_start();cms_public_home($db);$home=ob_get_clean();
 check(str_contains((string)$home,'A public project'),'Public homepage renders a project');
 check(!str_contains((string)$home,'Hidden sample'),'Unpublished project not leaked on homepage');
 check(!str_contains((string)$home,'name="password"'),'Public homepage has no login form');
+check(str_contains((string)$home,'data-public-node-strip'),'Public homepage includes the node footer');
+ob_start();cms_public_about($db);$about=ob_get_clean();
+check(!str_contains((string)$about,'data-public-node-strip'),'Node footer appears only on homepage');
 $db->prepare('INSERT INTO cms_pages(slug,title,body,state,created_at,updated_at) VALUES(?,?,?,?,?,?)')
     ->execute(['readme','Read Me','Page text','published',$now,$now]);
 check(cms_page($db,'readme',true)!==null,'Public CMS page query');
