@@ -206,6 +206,7 @@ function cms_public_infrastructure(PDO $db): void {
     <section class="page-intro"><div class="eyebrow">THE NETWORK</div>
       <h1>SirusSofts infrastructure</h1>
       <p>Meet the machines behind our software, AI and research.</p>
+      <p><a class="inline-link" href="/sentinal">Sentinal — public redacted display</a></p>
     </section>
     <section class="section-block">
       <div class="section-heading"><div><h2>Registered nodes and public coordinator</h2>
