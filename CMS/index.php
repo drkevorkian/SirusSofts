@@ -18,6 +18,9 @@ define('SIRUS_CMS_BOOTSTRAPPED',true);
 require $private.'/core.php';
 require $private.'/site.php';
 cms_headers();
+// Sentinal public view is independent of CMS sessions and the database.
+require $private.'/sentinal_public.php';
+cms_sentinal_dispatch(cms_request_path());
 // The uppercase GPT holding route must not initialize CMS/SQLite, so
 // its future API can remain completely separate from private databases.
 $gptPath=cms_request_path();
