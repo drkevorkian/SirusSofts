@@ -215,7 +215,7 @@ function cms_now(): string {return gmdate('Y-m-d\TH:i:s\Z');}
 function cms_safe_slug(string $slug): bool {
     return (bool)preg_match('/^[a-z][a-z0-9-]{1,39}$/D',$slug) &&
         !in_array($slug,[
-            'www','admin','api','assets','projects','pages','settings','about',
+            'www','admin','api','assets','projects','pages','settings','about','infrastructure',
             'login','logout','private','install','setup','health','favicon','robots',
             'system','feed','cms','static','media','app','lib','dashboard'
         ],true);

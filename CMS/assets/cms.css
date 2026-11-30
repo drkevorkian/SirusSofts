@@ -412,3 +412,14 @@ html:is([data-theme="ghost"],[data-theme="parchment"]) .node-state.is-offline{co
 .public-node-light.is-overdue{animation:public-node-blink 1s steps(1,end) infinite}
 @keyframes public-node-blink{0%,100%{opacity:1}50%{opacity:.2}}
 @media(prefers-reduced-motion:reduce){.public-node-light.is-overdue{animation:none;outline:1px solid #ef4444;outline-offset:2px}}
+
+/* Public infrastructure directory. */
+.public-node-directory-link{text-align:center;padding-top:12px;font-size:12px}
+.public-node-directory-link a{color:var(--accent)}
+.public-node-legend{display:flex;gap:8px 24px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin:0 0 20px}
+.public-node-legend span{display:inline-flex;align-items:center;gap:7px}
+.public-infrastructure-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px}
+.public-infrastructure-card{margin:0;min-width:0}
+.public-infrastructure-card h3{font-size:18px;margin:12px 0 8px;overflow-wrap:anywhere}
+.public-infrastructure-card strong{color:var(--accent);font-size:14px}
+.public-infrastructure-card p{margin:10px 0 0;color:var(--muted)}

@@ -81,7 +81,7 @@ function cms_layout_start(PDO $db,string $title,bool $admin=false): void {
     </a>
     <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="primaryNav" data-nav-toggle>Menu</button>
     <nav id="primaryNav" class="topnav" aria-label="Main navigation">
-      <a href="<?=$home?>/">Home</a><a href="<?=$home?>/projects">Projects</a><a href="<?=$home?>/about">About</a>
+      <a href="<?=$home?>/">Home</a><a href="<?=$home?>/projects">Projects</a><a href="<?=$home?>/about">About</a><a href="<?=$home?>/infrastructure">Infrastructure</a>
       <a href="https://sirussofts.com/Gentoo/AI/">AI Chat</a>
       <?php if($identity==='admin'):?><a href="https://sirussofts.com/Gentoo/">Gentoo Dashboard</a><a href="https://sirussofts.com/admin/ai">AI Admin</a><a href="https://sirussofts.com/admin" class="nav-admin">Admin Panel</a>
       <?php elseif($identity==='user'):?><a href="https://sirussofts.com/admin/account">My account</a>
@@ -93,14 +93,14 @@ function cms_layout_start(PDO $db,string $title,bool $admin=false): void {
 <?php
 }
 /** Only node IDs and three-state health are public; private registry failures are nonfatal. */
-function cms_public_node_statuses(): ?array {
+function cms_public_node_statuses(bool $includeRoles=false): ?array {
     try {
         require_once __DIR__.'/node_registry.php';
         $path=getenv('SIRUS_NODE_REGISTRY_FILE') ?: cms_private_directory().'/nodes/registry.sqlite3';
         $real=realpath($path);
         $site=cms_site_root();
         if($real===false || $real===$site || str_starts_with($real,$site.'/')) return null;
-        return SirusNodeRegistry::publicStatuses($path);
+        return SirusNodeRegistry::publicStatuses($path,null,$includeRoles);
     } catch(Throwable $error) {
         error_log('Sirus public node status unavailable: '.get_class($error));
         return null;
@@ -142,7 +142,7 @@ function cms_layout_end(PDO $db,bool $showNodes=false): void {
 <footer class="site-footer"><div class="shell footer-row">
   <span><?=cms_esc(cms_setting($db,'footer'))?></span>
   <span><a href="<?=$home?>/projects">Explore projects</a> <span class="footer-divider">·</span> <a href="https://sirussofts.com/Gentoo/AI/">AI</a> <span class="footer-divider">·</span> <a href="https://sirussofts.com/admin">Account</a></span>
-</div><?php if($showNodes)cms_public_node_strip();?></footer></div></body></html>
+</div><?php if($showNodes):?><div class="shell public-node-directory-link"><a href="/infrastructure">Meet the infrastructure ↗</a></div><?php cms_public_node_strip();endif;?></footer></div></body></html>
 <?php
 }
 function cms_project_card(array $project): void {
@@ -197,6 +197,45 @@ function cms_public_home(PDO $db): void {
     </section>
     <?php
     cms_layout_end($db,true);
+}
+/** Public overview. No administrator session or private telemetry is required. */
+function cms_public_infrastructure(PDO $db): void {
+    $nodes=cms_public_node_statuses(true);
+    cms_layout_start($db,'Infrastructure');
+    ?>
+    <section class="page-intro"><div class="eyebrow">THE NETWORK</div>
+      <h1>SirusSofts infrastructure</h1>
+      <p>Meet the machines behind our software, AI and research.</p>
+    </section>
+    <section class="section-block">
+      <div class="section-heading"><div><h2>Registered nodes</h2>
+      <p>Each node has a distinct purpose. Status reflects its latest heartbeat, not the availability of every service.</p></div>
+      <a class="inline-link" href="/infrastructure" data-full-navigation>Refresh status ↻</a></div>
+      <div class="public-node-legend"><span><i class="public-node-light is-online" aria-hidden="true"></i> Online</span>
+        <span><i class="public-node-light is-offline" aria-hidden="true"></i> Offline</span>
+        <span><i class="public-node-light is-overdue" aria-hidden="true"></i> Offline over 12 hours</span></div>
+      <?php if($nodes===null || !$nodes):?>
+        <p class="empty-state"><?=$nodes===null?'Node status is currently unavailable.':'No nodes have registered yet.'?></p>
+      <?php else:?>
+        <div class="public-infrastructure-grid">
+        <?php foreach($nodes as $node):
+            $state=$node['state'];
+            $label=['online'=>'Online','offline'=>'Offline','overdue'=>'Offline for more than 12 hours'][$state];?>
+          <article class="content-panel public-infrastructure-card">
+            <div class="public-node"><span class="public-node-light is-<?=cms_esc($state)?>" aria-hidden="true"></span><?=cms_esc($label)?></div>
+            <h3><?=cms_esc($node['name'])?></h3>
+            <strong><?=cms_esc($node['role'])?></strong>
+            <p><?=cms_esc($node['description'])?></p>
+          </article>
+        <?php endforeach;?>
+        </div>
+      <?php endif;?>
+    </section>
+    <section class="content-panel"><div class="eyebrow">PUBLIC COORDINATOR</div>
+      <h2>Website and application gateway</h2>
+      <p>The public server hosts SirusSofts.com and coordinates access to the platform. Its website role is described separately from registered worker heartbeat status.</p>
+    </section>
+    <?php cms_layout_end($db);
 }
 function cms_public_catalog(PDO $db): void {
     $projects=cms_public_directory_projects($db);
