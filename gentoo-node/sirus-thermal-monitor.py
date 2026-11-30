@@ -279,8 +279,12 @@ class Dashboard:
         self.interval=tk.StringVar(value="1"); self.status=tk.StringVar(value="Starting…")
         self.record=tk.StringVar(value="Not recording"); self.last_poll=0
         self.draw_pending=False; self.last_error=""; self.metric_count=0
-        root.title("SirusSofts | Hardware Dashboard"); root.geometry("1250x850")
-        root.minsize(800,600); root.configure(bg=BG)
+        self.fitted=False; self.fit_signature=None; self.scroll_visible=False
+        root.title("SirusSofts | Hardware Dashboard")
+        root.configure(bg=BG)
+        sw,sh=self.screen_limits()
+        root.geometry(f"{min(1250,sw)}x{min(850,sh)}")
+        root.minsize(min(800,sw),min(500,sh))
         style=ttk.Style(root); style.theme_use("clam")
         style.configure("TFrame",background=BG)
         style.configure("TLabel",background=BG,foreground=TEXT)
@@ -298,22 +302,95 @@ class Dashboard:
             ttk.Entry(controls,textvariable=var,width=5).pack(side="left",padx=(0,12))
         self.pause_button=ttk.Button(controls,text="Pause",command=self.toggle); self.pause_button.pack(side="left")
         ttk.Button(controls,text="Reset peaks",command=self.reset_peaks).pack(side="left",padx=6)
-        body=ttk.Frame(root); body.pack(fill="both",expand=True)
-        self.canvas=tk.Canvas(body,bg=BG,highlightthickness=0)
-        scroll=ttk.Scrollbar(body,orient="vertical",command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right",fill="y"); self.canvas.pack(side="left",fill="both",expand=True)
+        self.body=ttk.Frame(root); self.body.pack(fill="both",expand=True)
+        self.body.columnconfigure(0,weight=1); self.body.rowconfigure(0,weight=1)
+        self.canvas=tk.Canvas(self.body,bg=BG,highlightthickness=0)
+        self.scroll=ttk.Scrollbar(self.body,orient="vertical",command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.scroll.set)
+        self.canvas.grid(row=0,column=0,sticky="nsew")
+        self.body.bind("<Configure>",lambda e:self.schedule_draw())
         self.canvas.bind("<Configure>",lambda e:self.schedule_draw())
-        self.canvas.bind("<Button-4>",lambda e:self.canvas.yview_scroll(-3,"units"))
-        self.canvas.bind("<Button-5>",lambda e:self.canvas.yview_scroll(3,"units"))
-        self.canvas.bind("<MouseWheel>",lambda e:self.canvas.yview_scroll(-int(e.delta/120) or (-1 if e.delta>0 else 1),"units"))
+        self.canvas.bind("<Button-4>",lambda e:self.wheel(-3))
+        self.canvas.bind("<Button-5>",lambda e:self.wheel(3))
+        self.canvas.bind("<MouseWheel>",lambda e:self.wheel(-int(e.delta/120) or (-1 if e.delta>0 else 1)))
         footer=ttk.Frame(root,padding=(20,10)); footer.pack(fill="x")
         ttk.Button(footer,text="Record CSV",command=self.start_log).pack(side="left")
         ttk.Button(footer,text="Stop recording",command=self.stop_log).pack(side="left",padx=6)
         ttk.Label(footer,textvariable=self.record).pack(side="left",padx=6)
         ttk.Label(footer,text="Read-only • No clock, voltage or fan changes").pack(side="right")
         root.protocol("WM_DELETE_WINDOW",self.close)
+        root.bind("<F11>",self.toggle_fullscreen)
+        root.bind("<Escape>",self.leave_fullscreen)
         self.tick()
+
+    def screen_limits(self):
+        # Tk's window-manager maximum may already exclude decorations.
+        # Keep a little extra space for KDE's panel and title bar.
+        mw,mh=self.root.maxsize()
+        return (max(1,min(mw,self.root.winfo_screenwidth()-32)),
+                max(1,min(mh,self.root.winfo_screenheight()-80)))
+
+    def expanded(self):
+        if self.root.state()=="zoomed":
+            return True
+        for attr in ("-fullscreen","-zoomed"):
+            try:
+                if self.root.tk.getboolean(self.root.attributes(attr)):
+                    return True
+            except self.tk.TclError:
+                pass
+        return False
+
+    def toggle_fullscreen(self,event=None):
+        self.root.attributes("-fullscreen",not self.root.tk.getboolean(self.root.attributes("-fullscreen")))
+
+    def leave_fullscreen(self,event=None):
+        self.root.attributes("-fullscreen",False)
+
+    def wheel(self,units):
+        if self.scroll_visible:
+            self.canvas.yview_scroll(units,"units")
+
+    def set_scroll(self,visible):
+        if visible==self.scroll_visible:
+            return
+        self.scroll_visible=visible
+        if visible:
+            self.scroll.grid(row=0,column=1,sticky="ns")
+        else:
+            self.scroll.grid_remove()
+            self.canvas.yview_moveto(0)
+
+    def layout(self,width):
+        pad,gap=18,14
+        cols=max(1,min(3,(width-2*pad+gap)//(330+gap)))
+        w=(width-2*pad-gap*(cols-1))/cols
+        groups=[self.devices[i:i+cols] for i in range(0,len(self.devices),cols)]
+        heights=[max(self.panel_height(d) for d in group) for group in groups]
+        total=2*pad+sum(heights)+gap*max(0,len(groups)-1)
+        return cols,w,groups,heights,total
+
+    def fit_window(self):
+        if not self.devices or self.expanded() or self.body.winfo_height()<=1:
+            return
+        sw,sh=self.screen_limits()
+        current_w=self.root.winfo_width()
+        width=min(sw,1250 if not self.fitted else max(800,current_w))
+        # On wider displays prefer the current three-column arrangement.
+        cols,_,_,_,content=self.layout(width)
+        chrome=max(0,self.root.winfo_height()-self.body.winfo_height())
+        height=min(sh,content+chrome)
+        # Re-evaluate when hardware wakes or additional sensors appear.
+        signature=(width,content,chrome,sw,sh)
+        if signature!=self.fit_signature:
+            self.fit_signature=signature
+            # Keep all panels visible in normal mode when screen space allows.
+            minw=min(sw,36+cols*330+(cols-1)*14)
+            self.root.minsize(minw,min(sh,max(400,height)))
+            target_h=height if not self.fitted else min(sh,max(height,self.root.winfo_height()))
+            self.fitted=True
+            if (width,target_h)!=(current_w,self.root.winfo_height()):
+                self.root.geometry(f"{width}x{target_h}")
 
     def settings(self):
         try:
@@ -490,7 +567,7 @@ class Dashboard:
             start=376 if dev["kind"]=="gpu" else 276
             return max(396,start+25*len(self.extras(dev))+12)
         if dev["kind"]=="memory":
-            return 240
+            return 198
         return max(180,86+58*len(dev["metrics"]))
 
     def panel(self,x,y,w,h,dev,warn,critical):
@@ -541,22 +618,31 @@ class Dashboard:
 
     def draw(self):
         self.draw_pending=False; c=self.canvas; c.delete("all")
-        width=max(300,c.winfo_width()); pad=18; gap=14
-        cols=max(1,min(3,(width-2*pad+gap)//(330+gap)))
-        w=(width-2*pad-gap*(cols-1))/cols
+        pad,gap=18,14
         warn,critical,_=self.settings()
         if not self.devices:
+            self.set_scroll(False)
             self.text(pad,pad,"Waiting for hardware readings…" if not self.last_error else "Hardware sampling unavailable",MUTED,14)
-            c.configure(scrollregion=(0,0,width,c.winfo_height()))
+            c.configure(scrollregion=(0,0,c.winfo_width(),c.winfo_height()))
             return
+        self.fit_window()
+        # Measure the full body before reserving scrollbar width. This avoids
+        # show/hide oscillation when the bar would change the column count.
+        full_width=max(300,self.body.winfo_width())
+        viewport=max(1,self.body.winfo_height())
+        _,_,_,_,natural_height=self.layout(full_width)
+        need_scroll=natural_height>viewport+1
+        self.set_scroll(need_scroll)
+        width=full_width-(self.scroll.winfo_reqwidth() if need_scroll else 0)
+        _,w,groups,heights,total=self.layout(max(300,width))
         y=pad
-        for i in range(0,len(self.devices),cols):
-            group=self.devices[i:i+cols]
-            h=max(self.panel_height(d) for d in group)
+        for group,h in zip(groups,heights):
             for j,dev in enumerate(group):
                 self.panel(pad+j*(w+gap),y,w,h,dev,warn,critical)
             y+=h+gap
-        c.configure(scrollregion=(0,0,width,max(y+pad,c.winfo_height())))
+        c.configure(scrollregion=(0,0,width,max(total,viewport)))
+        if not need_scroll:
+            c.yview_moveto(0)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
