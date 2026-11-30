@@ -246,7 +246,7 @@ def self_test():
         s=Sampler(sysroot,procroot)
         original=read
         def guarded(p):
-            if p==gpu/"gpu_busy_percent" or p==hw/"temp1_input":
+            if p.resolve()==gpu/"gpu_busy_percent" or p.resolve()==hw/"temp1_input":
                 raise AssertionError("Suspended device sensor accessed")
             return original(p)
         with patch(__name__+".read",side_effect=guarded):
@@ -430,7 +430,7 @@ class Dashboard:
         v,maximum=m["value"],m["max"]
         self.text(x,y,m["label"],MUTED,10)
         label=fmt(v,m["unit"])
-        if maximum is not None and m["unit"]!="%" and v is not None:
+        if maximum is not None and m["unit"]=="GiB" and v is not None:
             label=f"{v:.1f} / {maximum:.1f} {m['unit']}"
         self.text(x+w,y,label,TEXT,10,True,"ne")
         self.canvas.create_rectangle(x,y+24,x+w,y+32,fill=TRACK,outline="")
@@ -478,11 +478,17 @@ class Dashboard:
         self.text(x,y+h+5,"−120 s",MUTED,9)
         self.text(x+w,y+h+5,"Now",MUTED,9,False,"ne")
 
+    def extras(self,dev):
+        kind=dev["kind"]
+        return [a for k,a in dev["metrics"].items()
+                if k not in ("temperature","load","vram","power","fan")
+                and a["label"].lower() not in ("edge","tctl","package id 0")
+                and not (kind=="gpu" and a["unit"] in ("RPM","W"))]
+
     def panel_height(self,dev):
         if dev["kind"] in ("cpu","gpu"):
-            extras=[m for k,m in dev["metrics"].items() if k not in ("temperature","load","vram","power","fan")]
-            # Main gauge plus additional thermal and clock sensors.
-            return 396+max(0,len(extras)-2)*25
+            start=376 if dev["kind"]=="gpu" else 276
+            return max(396,start+25*len(self.extras(dev))+12)
         if dev["kind"]=="memory":
             return 240
         return max(180,86+58*len(dev["metrics"]))
@@ -509,9 +515,7 @@ class Dashboard:
                 self.text(x+16,y+344,fmt(m["power"]["value"],"W"),TEXT,15,True)
                 self.text(x+w-16,y+324,"On-card fan",MUTED,10,False,"ne")
                 self.text(x+w-16,y+344,fmt(m["fan"]["value"],"RPM"),TEXT,15,True,"ne")
-            extras=[a for k,a in m.items() if k not in ("temperature","load","vram","power","fan")]
-            # Suppress duplicate edge/Tctl and duplicate primary power/fan readings.
-            extras=[a for a in extras if a["label"].lower() not in ("edge","tctl","package id 0") and not (kind=="gpu" and a["unit"] in ("RPM","W"))]
+            extras=self.extras(dev)
             offset=376 if kind=="gpu" else 276
             for a in extras:
                 if y+offset+19>y+h-5:
