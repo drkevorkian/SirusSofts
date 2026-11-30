@@ -2,12 +2,18 @@ name: mac-node
 on:
   push:
     paths:
+      - 'CMS/app/site.php'
+      - 'CMS/assets/cms.css'
+      - 'CMS/tests/smoke.php'
       - 'mac-node/**'
       - 'CMS/app/node_registry.php'
       - 'CMS/tests/node_registry_test.php'
       - '.github/workflows/mac-node.yml'
   pull_request:
     paths:
+      - 'CMS/app/site.php'
+      - 'CMS/assets/cms.css'
+      - 'CMS/tests/smoke.php'
       - 'mac-node/**'
       - 'CMS/app/node_registry.php'
       - 'CMS/tests/node_registry_test.php'
