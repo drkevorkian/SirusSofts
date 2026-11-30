@@ -19,7 +19,7 @@
     statusRequest = controller;
     const timeout = window.setTimeout(() => controller.abort(), 10000);
     try {
-      const response = await fetch("/node-status.json", {
+      const response = await fetch("/_node-status", {
         credentials:"omit",cache:"no-store",signal:controller.signal
       });
       if (!response.ok) throw new Error("Node status unavailable");
