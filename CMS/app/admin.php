@@ -264,7 +264,8 @@ function cms_admin_shell_start(PDO $db,string $title): void {
            '/Gentoo/'=>'Gentoo Dashboard','/admin/ai'=>'AI Knowledge & Training',
            '/admin/github'=>'GitHub projects','/admin/users'=>'Users & source access',
            '/admin/source'=>'Source browser','/admin/settings'=>'Site settings','/admin/security'=>'Security',
-           '/admin/activity'=>'Activity log'
+           '/admin/activity'=>'Activity log',
+           'http://127.0.0.1:18690/admin/sentinal'=>'Sentinal (local controller)'
         ] as $url=>$label):?><a href="<?=$url?>"><?=cms_esc($label)?></a><?php endforeach;?>
         <form method="post" action="/admin/logout">
           <input type="hidden" name="csrf" value="<?=cms_esc(cms_csrf())?>">
