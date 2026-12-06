@@ -40,6 +40,8 @@ jobs:
           php -v
           php -m | grep -qi pdo_sqlite
           php -m | grep -qi sodium
+      - name: Check the public Sentinal projection over loopback
+        run: python3 -B -m unittest discover -s deploy/tests -p 'test_sentinal_public_http.py' -v
       - name: PHP syntax
         run: find CMS -name '*.php' -type f -print0 | xargs -0 -n1 php -l
       - name: AI PDF runner shell syntax
