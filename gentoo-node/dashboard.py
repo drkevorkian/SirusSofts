@@ -389,6 +389,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(413,b"Invalid request size","text/plain; charset=utf-8")
         raw = self.rfile.read(int(length))
         try:
+            request = json.loads(raw.decode("utf-8"), object_pairs_hook=pdf_admin.unique_object)
+            if not isinstance(request, dict) or request.get("op") not in ("manual_meta", "manual_page"):
+                return self.send(403,b'{"ok":false,"error":"Private administration required"}',
+                                 "application/json; charset=utf-8")
             payload = pdf_admin.process(
                 raw,self.headers.get("X-Sirus-Pdf-Signature",""),
                 self.server.pdf_key,self.server.config["node_id"])

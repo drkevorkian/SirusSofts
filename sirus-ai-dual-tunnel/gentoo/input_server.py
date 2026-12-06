@@ -97,7 +97,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from knowledge import KnowledgeManager,PROFILES
 from continuous_research import ContinuousResearch, init_schema as init_continuous_schema
 from research_evidence import EvidenceLedger, init_schema as init_evidence_schema
-from research_admin_auth import verify as verify_research_admin, init_schema as init_admin_auth_schema
+from research_admin_auth import verify as verify_research_admin, init_schema as init_admin_auth_schema, ADMIN_ROUTES
 from relationship_scheduler import (index_if_idle as index_relationships_if_idle,
                                     recheck_if_idle as recheck_procedures_if_idle,
                                     discover_if_idle as discover_procedures_if_idle)
@@ -803,6 +803,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        # This listener is reachable through the public application transport.
+        if self.path in ADMIN_ROUTES:
+            return self.respond(403, {'error': 'Private administration required'})
         if self.path in ('/healthz', '/api/in/health'):
             workers={'cpu':CPU,'nvidia':NVIDIA,'amd':AMD}
             healthy={key:worker_healthy(url) for key,url in workers.items()}
@@ -855,6 +858,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.respond(404, {'error': 'Not found'})
 
     def do_POST(self):
+        # This listener is reachable through the public application transport.
+        if self.path in ADMIN_ROUTES:
+            return self.respond(403, {'error': 'Private administration required'})
         research_create=self.path=='/api/in/research'
         continuous_control=self.path=='/api/in/research/continuous/control'
         continuous_history=self.path=='/api/in/research/continuous/history'
