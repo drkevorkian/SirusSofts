@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
+from decimal import Decimal
 from hashlib import sha256
 import hmac
 import json
@@ -31,6 +32,12 @@ class Review:
     source: ReviewedSource
     excerpt: str
     confirmation: str
+
+
+@dataclass(frozen=True)
+class Lookup:
+    verification: Verification
+    specification: Specification | None = None
 
 
 def _claim_for(claim, source):
@@ -173,38 +180,81 @@ def _stamp(dfd):
     return st.st_mtime_ns, st.st_ctime_ns
 
 
-def verify_receipts(db, claim, *, scope, directory):
-    """Check the owner's entire bounded catalog for this exact scope and field."""
-    if type(claim) is not Specification or type(scope) is not Applicability or claim.applicability != scope:
-        return Verification(Verdict.OUT_OF_SCOPE)
+def _resolve_catalog(db, *, scope, label, directory, claim=None):
     try:
         with _private_directory(directory) as dfd:
             stamp = _stamp(dfd)
             reviewed = []
+            first = None
             for filename in _catalog_names(dfd):
                 recorded, source = _read(dfd, filename)
                 if recorded.applicability != scope:
-                    return Verification(Verdict.OUT_OF_SCOPE)
-                if recorded.label != claim.label:
+                    return Lookup(Verification(Verdict.OUT_OF_SCOPE))
+                if recorded.label != label:
                     continue
                 if (len(reviewed) >= MAX_RECORDS
                         or verify_specification(db, recorded, scope=scope,
                                                 reviewed=(source,)).verdict is not Verdict.VERIFIED):
-                    return Verification(Verdict.UNAVAILABLE)
+                    return Lookup(Verification(Verdict.UNAVAILABLE))
                 reviewed.append(source)
-            result = verify_specification(db, claim, scope=scope, reviewed=tuple(reviewed))
-            return result if _stamp(dfd) == stamp else Verification(Verdict.UNAVAILABLE)
+                if first is None:
+                    first = recorded
+            if _stamp(dfd) != stamp:
+                return Lookup(Verification(Verdict.UNAVAILABLE))
+            proposal = claim if claim is not None else first
+            if proposal is None:
+                return Lookup(Verification(Verdict.NO_EVIDENCE))
+            result = verify_specification(db, proposal, scope=scope, reviewed=tuple(reviewed))
+            if _stamp(dfd) != stamp:
+                return Lookup(Verification(Verdict.UNAVAILABLE))
+            if result.verdict is not Verdict.VERIFIED:
+                return Lookup(result)
+            decimal = Decimal(proposal.value)
+            value = format(decimal, "f") if decimal else "0"
+            if "." in value:
+                value = value.rstrip("0").rstrip(".")
+            return Lookup(result, Specification(scope, label, value, proposal.unit))
     except (OSError, TypeError, ValueError, UnicodeError, RecursionError):
-        return Verification(Verdict.UNAVAILABLE)
+        return Lookup(Verification(Verdict.UNAVAILABLE))
+
+
+def verify_receipts(db, claim, *, scope, directory):
+    """Check a proposal against the owner's entire bounded catalog."""
+    if type(claim) is not Specification or type(scope) is not Applicability or claim.applicability != scope:
+        return Verification(Verdict.OUT_OF_SCOPE)
+    return _resolve_catalog(db, scope=scope, label=claim.label, directory=directory,
+                            claim=claim).verification
+
+
+def lookup_receipts(db, *, scope, label, directory):
+    """Return exact value/unit only under the same verification as a proposal."""
+    try:
+        # Use the shared typed validation for scope and field syntax. This
+        # private validation value never participates in the actual lookup.
+        Specification(scope, label, "0", "mm")
+    except ValueError:
+        return Lookup(Verification(Verdict.OUT_OF_SCOPE))
+    return _resolve_catalog(db, scope=scope, label=label, directory=directory)
+
+
+def _lookup_output(result):
+    payload = {"verdict": result.verification.verdict.value}
+    if result.specification is not None:
+        payload["specification"] = asdict(result.specification)
+        payload["sources"] = [asdict(source) for source in result.verification.sources]
+    return payload
+
 
 def main(argv=None):
     import manual_rag
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=manual_rag.SOURCE)
     parser.add_argument("--index", type=Path, default=manual_rag.INDEX)
-    for field in ("machine", "revision", "label", "value", "unit"):
+    for field in ("machine", "revision", "label"):
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--model-year", required=True, type=int)
+    parser.add_argument("--value")
+    parser.add_argument("--unit")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("preview", "issue"):
         child = commands.add_parser(name)
@@ -215,14 +265,25 @@ def main(argv=None):
             child.add_argument("--directory", required=True, type=Path)
             child.add_argument("--filename", required=True)
             child.add_argument("--confirm", required=True)
-    verify = commands.add_parser("verify")
-    verify.add_argument("--directory", type=Path, required=True)
+    for name in ("verify", "lookup"):
+        child = commands.add_parser(name)
+        child.add_argument("--directory", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "lookup":
+        if args.value is not None or args.unit is not None:
+            parser.error("lookup does not take --value or --unit")
+    elif args.value is None or args.unit is None:
+        parser.error("preview, issue and verify require --value and --unit")
     try:
         scope = Applicability(args.machine, args.model_year, args.revision)
-        claim = Specification(scope, args.label, args.value, args.unit)
+        claim = (None if args.command == "lookup" else
+                 Specification(scope, args.label, args.value, args.unit))
         manual_rag.checked_paths(args.source, args.index)
         with closing(manual_rag.connect_source(args.source)) as db:
+            if args.command == "lookup":
+                result = lookup_receipts(db, scope=scope, label=args.label, directory=args.directory)
+                print(json.dumps(_lookup_output(result), ensure_ascii=True))
+                return 0 if result.verification.verdict is Verdict.VERIFIED else 1
             if args.command == "verify":
                 result = verify_receipts(db, claim, scope=scope, directory=args.directory)
                 print(json.dumps({"verdict": result.verdict.value}))

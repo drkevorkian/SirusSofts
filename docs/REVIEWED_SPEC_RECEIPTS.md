@@ -23,6 +23,24 @@ on the exact scalar verifier. It does not alter chat, promotion, or deployment.
    returns a structured verdict. A missing, revoked, malformed, disagreeing,
    or inaccessible record cannot establish verification.
 
+## Read an exact value without guessing one
+
+For the same owner-only catalog, supply the exact machine, model year, revision,
+and field to `lookup`; leave out `--value` and `--unit`:
+
+```bash
+python3 sirus-ai-dual-tunnel/gentoo/reviewed_spec_receipt.py \
+  --machine 'Example Machine' --model-year 2024 --revision 'Rev 2' \
+  --label 'Example reference value' lookup --directory /path/to/private-receipts
+```
+
+The command prints one JSON record. It includes a normalized decimal string,
+the literal unit and the reviewed source coordinates only when **verified**.
+Other outcomes contain only a verdict and exit nonzero. It does not query a
+model, infer an equivalent unit, or fall back to a nearby field or revision.
+It is not a chat or network endpoint. The example uses a fictitious machine
+and field.
+
 The checksum binds the preview to the issued receipt. It is **not** a proof of
 identity, a signature, or a protection against an operator or another process
 with the same OS identity. Receipts are local files, not verified third-party
