@@ -160,6 +160,8 @@ def init_db(path):
           acked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(job_id,seq)
         );
         CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(acked,job_id,seq);
+        -- Equality on acked leaves SQLite's rowid tie-breaker in insert order.
+        CREATE INDEX IF NOT EXISTS outbox_fifo_pending ON outbox(acked) WHERE acked=0;
         CREATE TABLE IF NOT EXISTS research_jobs (
           id TEXT PRIMARY KEY, spec TEXT NOT NULL, target TEXT NOT NULL,
           model_id TEXT NOT NULL, state TEXT NOT NULL
@@ -364,6 +366,31 @@ def chat(url, messages, timeout=None, model_id=DEFAULT_MODEL, max_tokens=None,
             data = json.load(r)
     content=str(data['choices'][0]['message']['content'])
     return (content,model_token_metrics(data)) if include_metrics else content
+
+
+class OutputDispatchStatus:
+    """Small, in-memory delivery snapshot; health requests never read SQLite."""
+    STALE_AFTER_SECONDS = 35.0
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.phase = 'starting'
+        self.pending = None
+        self.observed_at = None
+
+    def record(self, phase, pending):
+        with self.lock:
+            self.phase = phase
+            self.pending = pending
+            self.observed_at = time.monotonic()
+
+    def snapshot(self):
+        with self.lock:
+            if (self.observed_at is not None and
+                    time.monotonic() - self.observed_at >= self.STALE_AFTER_SECONDS):
+                return {'state': 'stale', 'ready': False, 'backlog': None}
+            return {'state': self.phase, 'ready': self.phase in ('idle', 'draining'),
+                    'backlog': self.pending}
 
 
 class Engine:
@@ -765,25 +792,58 @@ class Engine:
             if not processed:
                 self.stop.wait(0.7)
 
-    def dispatch_loop(self):
-        while not self.stop.is_set():
+    def _dispatch_once(self):
+        """One FIFO attempt. Keep an event pending until its receiver acknowledges."""
+        try:
             with db_connect(self.db) as con:
-                row = con.execute('SELECT job_id,seq,type,content,worker FROM outbox WHERE acked=0 ORDER BY rowid LIMIT 1').fetchone()
-            if row:
-                job_id, seq, kind, content, worker = row
-                data = json.dumps({'job_id': job_id, 'seq': seq, 'type': kind,
-                                   'content': content, 'worker': worker}).encode()
-                req = urllib.request.Request(OUT, data=data, method='POST', headers={
-                    'Content-Type': 'application/json', 'X-Sirus-AI-Token': self.secret})
-                try:
-                    with urllib.request.urlopen(req, timeout=4) as r:
-                        if r.status == 200:
-                            with db_connect(self.db) as con:
-                                con.execute('UPDATE outbox SET acked=1 WHERE job_id=? AND seq=?', (job_id, seq))
-                            continue
-                except (OSError, TimeoutError, urllib.error.URLError):
-                    pass  # durable outbox retries after the OUTPUT tunnel reconnects
-            self.stop.wait(2 if row else 1)
+                row = con.execute('''SELECT job_id,seq,type,content,worker
+                    FROM outbox INDEXED BY outbox_fifo_pending
+                    WHERE acked=0 ORDER BY rowid LIMIT 1''').fetchone()
+        except (sqlite3.Error, OSError):
+            return 'database_unavailable', None
+
+        if row is None:
+            # An empty local queue says nothing about the remote tunnel.
+            return 'idle', False
+        job_id, seq, kind, content, worker = row
+        data = json.dumps({'job_id': job_id, 'seq': seq, 'type': kind,
+                           'content': content, 'worker': worker}).encode()
+        req = urllib.request.Request(OUT, data=data, method='POST', headers={
+            'Content-Type': 'application/json', 'X-Sirus-AI-Token': self.secret})
+        try:
+            with LOCAL_OPENER.open(req, timeout=4) as r:
+                if r.status != 200:
+                    return 'delivery_unavailable', True
+        except (OSError, TimeoutError, urllib.error.URLError):
+            return 'delivery_unavailable', True
+
+        try:
+            with db_connect(self.db) as con:
+                con.execute('UPDATE outbox SET acked=1 WHERE job_id=? AND seq=?',
+                            (job_id, seq))
+                pending = con.execute('''SELECT 1 FROM outbox INDEXED BY
+                    outbox_fifo_pending WHERE acked=0 LIMIT 1''').fetchone() is not None
+        except (sqlite3.Error, OSError):
+            # A failed local ACK can result in redelivery. The receiver
+            # deduplicates (job_id, seq); never drop the event locally.
+            return 'database_unavailable', None
+        return ('draining' if pending else 'idle'), pending
+
+    def dispatch_loop(self):
+        self.output_dispatch_status = OutputDispatchStatus()
+        database_backoff = 1
+        while not self.stop.is_set():
+            phase, pending = self._dispatch_once()
+            self.output_dispatch_status.record(phase, pending)
+            if phase == 'database_unavailable':
+                self.stop.wait(database_backoff)
+                database_backoff = min(database_backoff * 2, 8)
+                continue
+            database_backoff = 1
+            if phase == 'idle':
+                self.stop.wait(1)
+            elif phase == 'delivery_unavailable':
+                self.stop.wait(2)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -807,9 +867,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             workers={'cpu':CPU,'nvidia':NVIDIA,'amd':AMD}
             healthy={key:worker_healthy(url) for key,url in workers.items()}
             models={key:local_model_ids(url) if healthy[key] else [] for key,url in workers.items()}
-            self.respond(200, {'status':'ok', 'channel':'input', 'workers':healthy,
+            dispatcher = getattr(self.server.engine, 'output_dispatch_status', None)
+            delivery = (dispatcher.snapshot() if dispatcher is not None else
+                        {'state': 'starting', 'ready': False, 'backlog': None})
+            allowed_workers = ('nvidia', 'amd') if getattr(self.server.engine, 'gpu_only', False) else workers
+            ready = any(models[worker] for worker in allowed_workers) and delivery['ready']
+            # Keep the inventory/liveness HTTP contract for existing CMS clients.
+            status = 'ok' if self.path == '/healthz' or ready else 'degraded'
+            self.respond(200, {'status':status, 'channel':'input', 'workers':healthy,
                 'models':models, 'local_only':True, 'inference_host':'Gentoo localhost llama.cpp',
-                'gpu_task_target_percent':self.server.engine.gpu_percent})
+                'gpu_task_target_percent':self.server.engine.gpu_percent,
+                'ready':ready, 'output_dispatcher':delivery})
         elif self.path == '/api/in/research/continuous':
             if not verify_research_admin(self.headers,self.path,b"",self.server.engine.db):
                 return self.respond(403,{'error':'Administrative bridge authorization required'})
