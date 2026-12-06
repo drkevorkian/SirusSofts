@@ -7,7 +7,7 @@ mode="${1:---check}"
 base="$(cd "$(dirname "$0")/.." && pwd)"
 [[ -f "$base/gentoo/input_server.py" && -f "$base/gentoo/tunnel.py" ]] || fail 'Missing bundle files'
 # Keep fresh installations aligned with the runtime research dependencies.
-runtime_modules=(input_server.py knowledge.py tunnel.py research_loop.py continuous_research.py research_evidence.py research_admin_auth.py research_archive.py research_cold_history.py manual_rag.py manual_relationships.py manual_relationship_index.py manual_relationship_context.py manual_relationship_compare.py manual_procedure_dependencies.py procedure_review_queue.py procedure_discovery.py procedure_review_admin.py equipment_attestation.py relationship_scheduler.py feasibility_review.py web_source_summary.py web_research.py manual_summary.py reviewed_training_candidates.py)
+runtime_modules=(deterministic_math.py input_server.py knowledge.py tunnel.py research_loop.py continuous_research.py research_evidence.py research_admin_auth.py research_archive.py research_cold_history.py manual_rag.py manual_relationships.py manual_relationship_index.py manual_relationship_context.py manual_relationship_compare.py manual_procedure_dependencies.py procedure_review_queue.py procedure_discovery.py procedure_review_admin.py equipment_attestation.py relationship_scheduler.py feasibility_review.py web_source_summary.py web_research.py manual_summary.py reviewed_training_candidates.py)
 for file in "${runtime_modules[@]}"; do
   [[ -f "$base/gentoo/$file" && ! -L "$base/gentoo/$file" ]] || fail "Missing runtime module: $file"
 done

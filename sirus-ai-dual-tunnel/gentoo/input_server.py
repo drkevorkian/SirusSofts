@@ -95,6 +95,7 @@ LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRe
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from knowledge import KnowledgeManager,PROFILES
+from deterministic_math import explicit_answer
 from continuous_research import ContinuousResearch, init_schema as init_continuous_schema
 from research_evidence import EvidenceLedger, init_schema as init_evidence_schema
 from research_admin_auth import verify as verify_research_admin, init_schema as init_admin_auth_schema
@@ -713,6 +714,15 @@ class Engine:
         worker = ''
         try:
             prompt_messages=json.loads(raw_messages)
+            calculation = explicit_answer(prompt_messages)
+            if calculation is not None:
+                with db_connect(self.db) as con:
+                    con.execute('BEGIN IMMEDIATE')
+                    con.execute("UPDATE jobs SET state='completed' WHERE id=?", (job_id,))
+                    add_event(con, job_id, 2, 'started')
+                    add_completed_events(con, job_id, calculation, '')
+                    con.execute('COMMIT')
+                return True
             # PDF lookup may require seconds of FTS and disk I/O. Never block
             # the Ubuntu HTTP submission waiting for this approved-source work.
             if use_manuals:
