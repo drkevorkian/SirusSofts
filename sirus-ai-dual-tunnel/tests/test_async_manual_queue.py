@@ -25,6 +25,8 @@ class AsyncManualQueueTests(unittest.TestCase):
         self.engine = ai.Engine.__new__(ai.Engine)
         self.engine.db = self.db
         self.engine.gpu_percent = 90
+        self.engine.gpu_only = False
+        self.engine.interactive_amd2 = False
         self.engine.knowledge = None
         self.engine.stop = threading.Event()
         self.httpd = ai.http.server.ThreadingHTTPServer(("127.0.0.1", 0), ai.Handler)

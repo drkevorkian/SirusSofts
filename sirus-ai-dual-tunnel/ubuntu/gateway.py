@@ -98,7 +98,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     seq >= 3 and kind not in ('chunk', 'completed', 'error')):
                 raise ValueError('Invalid event sequence')
             # Limit each authenticated packet, not the complete response.
-            if not isinstance(content, str) or len(content) > 16000 or worker not in ('','cpu','nvidia','amd'):
+            if not isinstance(content, str) or len(content) > 16000 or worker not in ('','cpu','nvidia','amd','amd2'):
                 raise ValueError('Invalid event content')
             with connect(self.server.db) as db:
                 db.execute('INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?)',

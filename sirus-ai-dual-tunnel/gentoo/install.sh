@@ -43,7 +43,7 @@ command -v rc-service >/dev/null || fail 'OpenRC required'
 command -v curl >/dev/null || fail 'curl required'
 if [[ "$mode" == --plan ]]; then
   if [[ "$gpu_only" == 1 ]]; then
-    echo 'GPU-only: RX 590 interactive worker 18487 and second AMD research worker 18488; no CPU service created.'
+    echo 'GPU-only: RX 590 interactive worker 18487 and eligible second AMD worker 18488; CPU inference disabled.'
   else
     echo 'Keep original CPU service on Gentoo 127.0.0.1:18482 unchanged.'
   fi
@@ -128,7 +128,7 @@ depend() { need net; }
 RC
   chmod 0755 /etc/init.d/sirus-ai-{input,input-tunnel,output-tunnel}
   if [[ "$gpu_only" == 1 ]]; then
-    sed -i 's/--gpu-percent 90/--gpu-percent 100/; s/after sirus-ai;/after sirus-ai-amd sirus-ai-amd2;/' /etc/init.d/sirus-ai-input
+    sed -i 's/--gpu-percent 90/--gpu-percent 100 --gpu-only --interactive-amd2/; s/after sirus-ai;/after sirus-ai-amd sirus-ai-amd2;/' /etc/init.d/sirus-ai-input
     install -o root -g root -m 0644 /dev/null "$conf/amd2-research.enabled"
   fi
   rc-service sirus-ai-input start
