@@ -14,6 +14,9 @@ at most one retry onto a different eligible worker, and stops if none is usable.
 The optional Mac CPU research role is excluded by `--gpu-only`; deployments
 that need this role should not use that global policy.
 
+Upgrade the output gateway to accept the secondary AMD event label before
+enabling interactive AMD2; otherwise the older event receiver rejects delivery.
+
 Validate existing service flags and thermal headroom in a disposable environment
 before any operator-approved rollout. Source tests use synthetic workers; they
 do not establish model fit or GPU stability.
