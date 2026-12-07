@@ -792,6 +792,22 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
         return results
 
 
+def verify_reviewed_specification(claim, *, scope, reviewed, source: Path = SOURCE):
+    """Opt-in local verification; not a verifier for free-form chat answers.
+
+    The scope and applicable reviewed locators come from a trusted operator
+    workflow, never from the LLM or an automatic FTS match.
+    """
+    from reviewed_specification import Verification, Verdict, verify_specification
+
+    try:
+        checked_paths(source, INDEX)
+        with closing(connect_source(source)) as db:
+            return verify_specification(db, claim, scope=scope, reviewed=reviewed)
+    except (RetrievalUnavailable, sqlite3.Error, ValueError):
+        return Verification(Verdict.UNAVAILABLE)
+
+
 def augment(messages, question, source: Path = SOURCE, index: Path = INDEX):
     if not isinstance(question,str) or len(question)>16000:
         raise ValueError("Invalid manual search query")

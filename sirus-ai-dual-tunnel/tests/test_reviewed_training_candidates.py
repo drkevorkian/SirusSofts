@@ -1,4 +1,5 @@
 """Offline reviewed mechanics candidate exporter: synthetic private databases only."""
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "gentoo"))
@@ -144,6 +146,38 @@ class ReviewedCandidateTests(unittest.TestCase):
         train, evaluation, counts = candidates.collect(self.input,self.pdf)
         self.assertEqual(train + evaluation, [])
         self.assertEqual(counts["conflicting_property"],1)
+
+    def test_conflict_queries_share_the_same_wal_snapshot(self):
+        self.add(SHA_A)
+        self.add(SHA_B, quote="Alternate synthetic value: 45 Nm", value="45", claim=False)
+        with closing(sqlite3.connect(self.input)) as writer:
+            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+            original_rows = candidates._rows
+
+            def rows_then_update(db):
+                records = original_rows(db)
+                writer.execute("UPDATE cr_sources SET excluded=1 WHERE id=?", ("pdf:" + SHA_B,))
+                writer.commit()
+                return records
+
+            with patch.object(candidates, "_rows", side_effect=rows_then_update):
+                train, evaluation, counts = candidates.collect(self.input, self.pdf)
+            self.assertEqual(train + evaluation, [])
+            self.assertEqual(counts["conflicting_property"], 1)
+            train, evaluation, _ = candidates.collect(self.input, self.pdf)
+            self.assertEqual(len(train + evaluation), 1)
+
+    def test_pdf_reader_finishes_with_one_snapshot_and_reopens_fresh(self):
+        self.add()
+        with closing(sqlite3.connect(self.pdf)) as writer:
+            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+            with candidates.readonly_database(self.pdf) as reader:
+                self.assertEqual(reader.execute("SELECT updated_at FROM documents").fetchone()[0], 1)
+                writer.execute("UPDATE documents SET updated_at=2")
+                writer.commit()
+                self.assertEqual(reader.execute("SELECT updated_at FROM documents").fetchone()[0], 1)
+            with candidates.readonly_database(self.pdf) as reader:
+                self.assertEqual(reader.execute("SELECT updated_at FROM documents").fetchone()[0], 2)
 
     def test_scope_unknown_and_unapproved_document_excluded(self):
         self.add(approved=False)
