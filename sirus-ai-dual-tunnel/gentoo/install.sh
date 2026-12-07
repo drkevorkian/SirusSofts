@@ -7,7 +7,7 @@ mode="${1:---check}"
 base="$(cd "$(dirname "$0")/.." && pwd)"
 [[ -f "$base/gentoo/input_server.py" && -f "$base/gentoo/tunnel.py" ]] || fail 'Missing bundle files'
 # Keep fresh installations aligned with the runtime research dependencies.
-runtime_modules=(input_server.py knowledge.py tunnel.py research_loop.py continuous_research.py research_evidence.py research_admin_auth.py research_archive.py research_cold_history.py manual_rag.py manual_relationships.py manual_relationship_index.py manual_relationship_context.py manual_relationship_compare.py manual_procedure_dependencies.py procedure_review_queue.py procedure_discovery.py procedure_review_admin.py equipment_attestation.py relationship_scheduler.py feasibility_review.py web_source_summary.py web_research.py manual_summary.py reviewed_training_candidates.py)
+runtime_modules=(deterministic_math.py input_server.py knowledge.py tunnel.py research_loop.py continuous_research.py research_evidence.py research_admin_auth.py research_archive.py research_cold_history.py manual_rag.py manual_relationships.py manual_relationship_index.py manual_relationship_context.py manual_relationship_compare.py manual_procedure_dependencies.py procedure_review_queue.py procedure_discovery.py procedure_review_admin.py equipment_attestation.py relationship_scheduler.py feasibility_review.py web_source_summary.py web_research.py manual_summary.py reviewed_training_candidates.py)
 for file in "${runtime_modules[@]}"; do
   [[ -f "$base/gentoo/$file" && ! -L "$base/gentoo/$file" ]] || fail "Missing runtime module: $file"
 done
@@ -43,7 +43,7 @@ command -v rc-service >/dev/null || fail 'OpenRC required'
 command -v curl >/dev/null || fail 'curl required'
 if [[ "$mode" == --plan ]]; then
   if [[ "$gpu_only" == 1 ]]; then
-    echo 'GPU-only: RX 590 interactive worker 18487 and second AMD research worker 18488; no CPU service created.'
+    echo 'GPU-only: RX 590 interactive worker 18487 and eligible second AMD worker 18488; CPU inference disabled.'
   else
     echo 'Keep original CPU service on Gentoo 127.0.0.1:18482 unchanged.'
   fi
@@ -128,7 +128,7 @@ depend() { need net; }
 RC
   chmod 0755 /etc/init.d/sirus-ai-{input,input-tunnel,output-tunnel}
   if [[ "$gpu_only" == 1 ]]; then
-    sed -i 's/--gpu-percent 90/--gpu-percent 100/; s/after sirus-ai;/after sirus-ai-amd sirus-ai-amd2;/' /etc/init.d/sirus-ai-input
+    sed -i 's/--gpu-percent 90/--gpu-percent 100 --gpu-only --interactive-amd2/; s/after sirus-ai;/after sirus-ai-amd sirus-ai-amd2;/' /etc/init.d/sirus-ai-input
     install -o root -g root -m 0644 /dev/null "$conf/amd2-research.enabled"
   fi
   rc-service sirus-ai-input start

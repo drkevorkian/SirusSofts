@@ -95,9 +95,10 @@ LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRe
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from knowledge import KnowledgeManager,PROFILES
+from deterministic_math import explicit_answer
 from continuous_research import ContinuousResearch, init_schema as init_continuous_schema
 from research_evidence import EvidenceLedger, init_schema as init_evidence_schema
-from research_admin_auth import verify as verify_research_admin, init_schema as init_admin_auth_schema
+from research_admin_auth import verify as verify_research_admin, init_schema as init_admin_auth_schema, ADMIN_ROUTES
 from relationship_scheduler import (index_if_idle as index_relationships_if_idle,
                                     recheck_if_idle as recheck_procedures_if_idle,
                                     discover_if_idle as discover_procedures_if_idle)
@@ -160,6 +161,8 @@ def init_db(path):
           acked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(job_id,seq)
         );
         CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(acked,job_id,seq);
+        -- Equality on acked leaves SQLite's rowid tie-breaker in insert order.
+        CREATE INDEX IF NOT EXISTS outbox_fifo_pending ON outbox(acked) WHERE acked=0;
         CREATE TABLE IF NOT EXISTS research_jobs (
           id TEXT PRIMARY KEY, spec TEXT NOT NULL, target TEXT NOT NULL,
           model_id TEXT NOT NULL, state TEXT NOT NULL
@@ -258,41 +261,55 @@ def worker_healthy(url, timeout=0.7):
         return False
 
 
-def choose_worker(job_id, target, gpu_percent=90, probe=worker_healthy, model_id=None, preferred_gpu=None):
+def choose_worker(job_id, target, gpu_percent=90, probe=worker_healthy, model_id=None,
+                  preferred_gpu=None, *, gpu_only=False, interactive_amd2=False, exclude=()):
     workers = {'nvidia': NVIDIA, 'amd': AMD, 'cpu': CPU}
-    if target not in ('auto', *workers):
+    # The existing root-owned AMD2 switch is still required. No request can
+    # enable an endpoint, set its URL, or bypass its normal inference lock.
+    if (interactive_amd2 and 'amd2' in RESEARCH_WORKERS
+            and AMD2_RESEARCH in WORKER_LOCKS and amd2_research_enabled()):
+        workers['amd2'] = AMD2_RESEARCH
+    if gpu_only:
+        workers.pop('cpu')
+    if target not in ('auto', *LOCAL_WORKERS):
         raise ValueError('Unrecognized compute worker')
-    for endpoint in workers.values(): assert_local_worker_url(endpoint)
-    if model_id is not None:
-        if not isinstance(model_id,str) or not MODEL_ID.fullmatch(model_id):
-            raise ValueError('Invalid local model ID')
-        original_probe=probe
-        probe=lambda endpoint: original_probe(endpoint) and model_id in local_model_ids(endpoint)
+    for endpoint in workers.values():
+        assert_local_worker_url(endpoint)
+    if model_id is not None and (not isinstance(model_id, str) or not MODEL_ID.fullmatch(model_id)):
+        raise ValueError('Invalid local model ID')
+
+    def usable(name):
+        endpoint = workers.get(name)
+        return (endpoint is not None and name not in exclude and probe(endpoint)
+                and (model_id is None or model_id in local_model_ids(endpoint)))
+
     if target != 'auto':
-        if not probe(workers[target]):
-            raise RuntimeError(target.upper() + ' worker is unavailable')
+        if not usable(target):
+            raise RuntimeError(target.upper() + ' worker is unavailable or ineligible')
         return target, workers[target]
     if preferred_gpu is not None:
-        if preferred_gpu not in ('amd', 'nvidia'):
+        if preferred_gpu == 'nvidia':
+            # Keep the existing one-off/autonomous research role policy.
+            order = ('nvidia',)
+        elif preferred_gpu == 'amd':
+            order = ('amd', 'amd2', 'nvidia', 'cpu')
+        else:
             raise ValueError('Invalid preferred local GPU')
-        # AMD interactive requests may fall back to CPU. Autonomous research
-        # must NEVER silently fall back to CPU inference when NVIDIA is busy.
-        if probe(workers[preferred_gpu]):
-            return preferred_gpu, workers[preferred_gpu]
-        if preferred_gpu == 'amd' and probe(CPU):
-            return 'cpu', CPU
+        for name in order:
+            if usable(name):
+                return name, workers[name]
         raise RuntimeError(preferred_gpu.upper() + ' role worker is unavailable')
-    gpu = [w for w in ('nvidia', 'amd') if probe(workers[w])]
+    gpu = [w for w in ('nvidia', 'amd', 'amd2') if usable(w)]
+    has_cpu = usable('cpu')
     dice = int.from_bytes(hashlib.sha256(job_id.encode('ascii')).digest()[:4], 'big') % 100
-    if gpu and (dice < gpu_percent or not probe(CPU)):
-        index = int(hashlib.sha256((job_id + 'gpu').encode()).hexdigest(), 16) % (3 if len(gpu) == 2 else 1)
-        chosen = 'nvidia' if len(gpu) == 2 and index < 2 else ('amd' if len(gpu) == 2 else gpu[0])
+    if gpu and (dice < gpu_percent or not has_cpu):
+        weighted = (['nvidia'] if 'nvidia' in gpu and len(gpu) > 1 else []) + gpu
+        chosen = weighted[int(hashlib.sha256((job_id + 'gpu').encode()).hexdigest(), 16)
+                          % len(weighted)]
         return chosen, workers[chosen]
-    if probe(CPU):
-        return 'cpu', CPU
-    if gpu:
-        return gpu[0], workers[gpu[0]]
-    raise RuntimeError('All inference workers are offline')
+    if has_cpu:
+        return 'cpu', workers['cpu']
+    raise RuntimeError('All eligible inference workers are offline')
 
 
 def add_event(con, job_id, seq, kind, content='', worker=''):
@@ -366,13 +383,41 @@ def chat(url, messages, timeout=None, model_id=DEFAULT_MODEL, max_tokens=None,
     return (content,model_token_metrics(data)) if include_metrics else content
 
 
+class OutputDispatchStatus:
+    """Small, in-memory delivery snapshot; health requests never read SQLite."""
+    STALE_AFTER_SECONDS = 35.0
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.phase = 'starting'
+        self.pending = None
+        self.observed_at = None
+
+    def record(self, phase, pending):
+        with self.lock:
+            self.phase = phase
+            self.pending = pending
+            self.observed_at = time.monotonic()
+
+    def snapshot(self):
+        with self.lock:
+            if (self.observed_at is not None and
+                    time.monotonic() - self.observed_at >= self.STALE_AFTER_SECONDS):
+                return {'state': 'stale', 'ready': False, 'backlog': None}
+            return {'state': self.phase, 'ready': self.phase in ('idle', 'draining'),
+                    'backlog': self.pending}
+
+
 class Engine:
-    def __init__(self, db, secret, gpu_percent=90, knowledge_file=None):
+    def __init__(self, db, secret, gpu_percent=90, knowledge_file=None, *,
+                 gpu_only=False, interactive_amd2=False):
         self.db = db
         self.secret = Path(secret).read_text().strip()
         if len(self.secret) < 32:
             raise RuntimeError('Shared output authentication secret is missing')
         self.gpu_percent = gpu_percent
+        self.gpu_only = gpu_only
+        self.interactive_amd2 = interactive_amd2
         self.stop = threading.Event()
         self.knowledge = KnowledgeManager(knowledge_file) if knowledge_file else None
         self.continuous = ContinuousResearch(self.db)
@@ -528,7 +573,8 @@ class Engine:
                 segments=[{'text':src_text,'pages':[]}]
                 if sections_per_pass and sections_per_pass!=1:
                     raise RuntimeError('Unexpected research checkpoint section count.')
-            worker,endpoint=choose_worker(job_id,target,self.gpu_percent,model_id=model_id,preferred_gpu='nvidia')
+            worker,endpoint=choose_worker(job_id,target,self.gpu_percent,model_id=model_id,
+                                          preferred_gpu='nvidia',gpu_only=getattr(self,'gpu_only',False))
             with db_connect(self.db) as con:
                 con.execute('UPDATE research_jobs SET worker=?,updated=? WHERE id=?',
                             (worker,time.time(),job_id))
@@ -633,7 +679,8 @@ class Engine:
         # NVIDIA dispatcher. Existing global admission/concurrency gates apply.
         workers = [threading.Thread(target=role_thread,
                     args=('learn', self._continuous_worker, name), daemon=True)
-                   for name in RESEARCH_WORKERS]
+                   for name in RESEARCH_WORKERS
+                   if not self.gpu_only or name not in ('cpu','mac')]
         for worker in workers:
             worker.start()
         for worker in workers:
@@ -650,6 +697,8 @@ class Engine:
             self.stop.wait(2)
 
     def _continuous_step(self, worker):
+        if getattr(self,'gpu_only',False) and worker in ('cpu','mac'):
+            return False
         if worker=='mac' and not mac_research_enabled():
             return False
         if worker=='amd2' and not amd2_research_enabled():
@@ -675,6 +724,8 @@ class Engine:
             lock.release()
 
     def _continuous_infer(self, messages, target, model_id, job_id):
+        if getattr(self,'gpu_only',False) and target in ('cpu','mac'):
+            raise RuntimeError('CPU research workers are ineligible')
         if target=='amd2':
             if not amd2_research_enabled() or 'amd2' not in RESEARCH_WORKERS:
                 raise RuntimeError('Second AMD research opt-in was revoked')
@@ -684,7 +735,8 @@ class Engine:
                 raise RuntimeError('Mac research opt-in was revoked')
             worker,endpoint='mac',MAC_RESEARCH
         else:
-            worker,endpoint=choose_worker(job_id,target,self.gpu_percent,model_id=model_id,preferred_gpu='nvidia')
+            worker,endpoint=choose_worker(job_id,target,self.gpu_percent,model_id=model_id,
+                                          preferred_gpu='nvidia',gpu_only=getattr(self,'gpu_only',False))
         content,metrics=chat(endpoint,messages,timeout=180,model_id=model_id,
                              max_tokens=2048,include_metrics=True)
         return content,worker,metrics
@@ -713,6 +765,15 @@ class Engine:
         worker = ''
         try:
             prompt_messages=json.loads(raw_messages)
+            calculation = explicit_answer(prompt_messages)
+            if calculation is not None:
+                with db_connect(self.db) as con:
+                    con.execute('BEGIN IMMEDIATE')
+                    con.execute("UPDATE jobs SET state='completed' WHERE id=?", (job_id,))
+                    add_event(con, job_id, 2, 'started')
+                    add_completed_events(con, job_id, calculation, '')
+                    con.execute('COMMIT')
+                return True
             # PDF lookup may require seconds of FTS and disk I/O. Never block
             # the Ubuntu HTTP submission waiting for this approved-source work.
             if use_manuals:
@@ -722,21 +783,23 @@ class Engine:
                     raise RuntimeError('Approved local manual retrieval unavailable') from exc
             if self.knowledge and not skip_knowledge:
                 prompt_messages=self.knowledge.augment_messages(prompt_messages,profile)
-            worker, url = choose_worker(job_id, target, self.gpu_percent, model_id=model_id,preferred_gpu='amd')
+            policy = dict(model_id=model_id,preferred_gpu='amd',gpu_only=self.gpu_only,
+                          interactive_amd2=self.interactive_amd2)
+            worker, url = choose_worker(job_id, target, self.gpu_percent, **policy)
             with db_connect(self.db) as con:
                 con.execute('UPDATE jobs SET worker=? WHERE id=?', (worker, job_id))
                 add_event(con, job_id, 2, 'started', '', worker)
             try:
                 answer = chat(url,prompt_messages,model_id=model_id,max_tokens=max_tokens)
-            except (TimeoutError, OSError, urllib.error.URLError, ValueError, KeyError) as exc:
-                if (target != 'auto' or worker == 'cpu' or not worker_healthy(CPU)
-                        or model_id not in local_model_ids(CPU)):
+            except (TimeoutError, OSError, urllib.error.URLError, ValueError, KeyError, RuntimeError) as exc:
+                if target != 'auto' or worker == 'cpu':
                     raise RuntimeError('Inference request failed on ' + worker) from exc
-                # GPU died: CPU fallback is only automatic for auto-routed requests.
-                worker = 'cpu'
+                # Retry at most once, on an independently healthy eligible endpoint.
+                worker, url = choose_worker(job_id, target, self.gpu_percent,
+                                            exclude=(worker,), **policy)
                 with db_connect(self.db) as con:
                     con.execute('UPDATE jobs SET worker=? WHERE id=?', (worker, job_id))
-                answer = chat(CPU,prompt_messages,model_id=model_id,max_tokens=max_tokens)
+                answer = chat(url,prompt_messages,model_id=model_id,max_tokens=max_tokens)
             # The retrieved source list is independently verified. A weak local
             # model must not falsely deny all manual access when those excerpts
             # were included. Do not manufacture missing repair steps.
@@ -765,25 +828,58 @@ class Engine:
             if not processed:
                 self.stop.wait(0.7)
 
-    def dispatch_loop(self):
-        while not self.stop.is_set():
+    def _dispatch_once(self):
+        """One FIFO attempt. Keep an event pending until its receiver acknowledges."""
+        try:
             with db_connect(self.db) as con:
-                row = con.execute('SELECT job_id,seq,type,content,worker FROM outbox WHERE acked=0 ORDER BY rowid LIMIT 1').fetchone()
-            if row:
-                job_id, seq, kind, content, worker = row
-                data = json.dumps({'job_id': job_id, 'seq': seq, 'type': kind,
-                                   'content': content, 'worker': worker}).encode()
-                req = urllib.request.Request(OUT, data=data, method='POST', headers={
-                    'Content-Type': 'application/json', 'X-Sirus-AI-Token': self.secret})
-                try:
-                    with urllib.request.urlopen(req, timeout=4) as r:
-                        if r.status == 200:
-                            with db_connect(self.db) as con:
-                                con.execute('UPDATE outbox SET acked=1 WHERE job_id=? AND seq=?', (job_id, seq))
-                            continue
-                except (OSError, TimeoutError, urllib.error.URLError):
-                    pass  # durable outbox retries after the OUTPUT tunnel reconnects
-            self.stop.wait(2 if row else 1)
+                row = con.execute('''SELECT job_id,seq,type,content,worker
+                    FROM outbox INDEXED BY outbox_fifo_pending
+                    WHERE acked=0 ORDER BY rowid LIMIT 1''').fetchone()
+        except (sqlite3.Error, OSError):
+            return 'database_unavailable', None
+
+        if row is None:
+            # An empty local queue says nothing about the remote tunnel.
+            return 'idle', False
+        job_id, seq, kind, content, worker = row
+        data = json.dumps({'job_id': job_id, 'seq': seq, 'type': kind,
+                           'content': content, 'worker': worker}).encode()
+        req = urllib.request.Request(OUT, data=data, method='POST', headers={
+            'Content-Type': 'application/json', 'X-Sirus-AI-Token': self.secret})
+        try:
+            with LOCAL_OPENER.open(req, timeout=4) as r:
+                if r.status != 200:
+                    return 'delivery_unavailable', True
+        except (OSError, TimeoutError, urllib.error.URLError):
+            return 'delivery_unavailable', True
+
+        try:
+            with db_connect(self.db) as con:
+                con.execute('UPDATE outbox SET acked=1 WHERE job_id=? AND seq=?',
+                            (job_id, seq))
+                pending = con.execute('''SELECT 1 FROM outbox INDEXED BY
+                    outbox_fifo_pending WHERE acked=0 LIMIT 1''').fetchone() is not None
+        except (sqlite3.Error, OSError):
+            # A failed local ACK can result in redelivery. The receiver
+            # deduplicates (job_id, seq); never drop the event locally.
+            return 'database_unavailable', None
+        return ('draining' if pending else 'idle'), pending
+
+    def dispatch_loop(self):
+        self.output_dispatch_status = OutputDispatchStatus()
+        database_backoff = 1
+        while not self.stop.is_set():
+            phase, pending = self._dispatch_once()
+            self.output_dispatch_status.record(phase, pending)
+            if phase == 'database_unavailable':
+                self.stop.wait(database_backoff)
+                database_backoff = min(database_backoff * 2, 8)
+                continue
+            database_backoff = 1
+            if phase == 'idle':
+                self.stop.wait(1)
+            elif phase == 'delivery_unavailable':
+                self.stop.wait(2)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -803,13 +899,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        # This listener is reachable through the public application transport.
+        if self.path in ADMIN_ROUTES:
+            return self.respond(403, {'error': 'Private administration required'})
         if self.path in ('/healthz', '/api/in/health'):
             workers={'cpu':CPU,'nvidia':NVIDIA,'amd':AMD}
             healthy={key:worker_healthy(url) for key,url in workers.items()}
             models={key:local_model_ids(url) if healthy[key] else [] for key,url in workers.items()}
-            self.respond(200, {'status':'ok', 'channel':'input', 'workers':healthy,
+            dispatcher = getattr(self.server.engine, 'output_dispatch_status', None)
+            delivery = (dispatcher.snapshot() if dispatcher is not None else
+                        {'state': 'starting', 'ready': False, 'backlog': None})
+            allowed_workers = ('nvidia', 'amd') if getattr(self.server.engine, 'gpu_only', False) else workers
+            ready = any(models[worker] for worker in allowed_workers) and delivery['ready']
+            # Keep the inventory/liveness HTTP contract for existing CMS clients.
+            status = 'ok' if self.path == '/healthz' or ready else 'degraded'
+            self.respond(200, {'status':status, 'channel':'input', 'workers':healthy,
                 'models':models, 'local_only':True, 'inference_host':'Gentoo localhost llama.cpp',
-                'gpu_task_target_percent':self.server.engine.gpu_percent})
+                'gpu_task_target_percent':self.server.engine.gpu_percent,
+                'ready':ready, 'output_dispatcher':delivery})
         elif self.path == '/api/in/research/continuous':
             if not verify_research_admin(self.headers,self.path,b"",self.server.engine.db):
                 return self.respond(403,{'error':'Administrative bridge authorization required'})
@@ -855,6 +962,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.respond(404, {'error': 'Not found'})
 
     def do_POST(self):
+        # This listener is reachable through the public application transport.
+        if self.path in ADMIN_ROUTES:
+            return self.respond(403, {'error': 'Private administration required'})
         research_create=self.path=='/api/in/research'
         continuous_control=self.path=='/api/in/research/continuous/control'
         continuous_history=self.path=='/api/in/research/continuous/history'
@@ -1004,6 +1114,9 @@ def main():
     ap.add_argument('--db', default='/var/lib/sirus-ai-dual/input.sqlite3')
     ap.add_argument('--secret', default='/etc/sirus-ai-dual/secret')
     ap.add_argument('--gpu-percent', type=int, default=90)
+    ap.add_argument('--gpu-only', action='store_true', help='Disallow CPU inference and research')
+    ap.add_argument('--interactive-amd2', action='store_true',
+                    help='Allow the locally enrolled second AMD worker as an interactive fallback')
     ap.add_argument('--workers', type=int, default=2)
     ap.add_argument('--knowledge-file',default=os.environ.get('SIRUS_AI_KNOWLEDGE_FILE',''),
                     help='Optional local reviewed JSONL knowledge file')
@@ -1011,7 +1124,8 @@ def main():
     if not (0 <= args.gpu_percent <= 100 and 1 <= args.workers <= 4):
         ap.error('Invalid GPU percentage or worker count')
     init_db(args.db)
-    engine = Engine(args.db,args.secret,args.gpu_percent,args.knowledge_file)
+    engine = Engine(args.db,args.secret,args.gpu_percent,args.knowledge_file,
+                    gpu_only=args.gpu_only,interactive_amd2=args.interactive_amd2)
     for _ in range(args.workers):
         threading.Thread(target=engine.worker_loop, daemon=True).start()
     threading.Thread(target=engine.dispatch_loop, daemon=True).start()

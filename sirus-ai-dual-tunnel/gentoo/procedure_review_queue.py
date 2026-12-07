@@ -87,6 +87,11 @@ def _schema(db):
     );
     CREATE INDEX IF NOT EXISTS procedure_review_due
       ON procedure_review_targets(status,next_due,updated);
+    CREATE INDEX IF NOT EXISTS procedure_review_ready_order
+      ON procedure_review_targets(next_due,updated,id)
+      WHERE status IN ('pending','monitoring','blocked');
+    CREATE INDEX IF NOT EXISTS procedure_review_expiring_leases
+      ON procedure_review_targets(lease_until) WHERE status='leased';
     CREATE TABLE IF NOT EXISTS procedure_review_observations(
       target_id TEXT NOT NULL, version INTEGER NOT NULL,
       observed_at REAL NOT NULL, result TEXT NOT NULL
@@ -209,16 +214,20 @@ def _snapshot(report, target):
     return all_candidates, None
 
 
+_REQUEUE_EXPIRED = """UPDATE procedure_review_targets
+    SET status='pending',lease_token='',lease_until=0,updated=?
+    WHERE status='leased' AND lease_until<=?"""
+_SELECT_DUE = """SELECT id,request_json FROM procedure_review_targets
+    WHERE status IN ('pending','monitoring','blocked') AND next_due<=?
+    ORDER BY next_due,updated,id LIMIT 1"""
+
+
 def _claim(db, stamp):
     """One short lease: source evaluation happens outside SQLite write locks."""
     db.execute("BEGIN IMMEDIATE")
     try:
-        db.execute("""UPDATE procedure_review_targets
-            SET status='pending',lease_token='',lease_until=0,updated=?
-            WHERE status='leased' AND lease_until<=?""", (stamp, stamp))
-        row = db.execute("""SELECT id,request_json FROM procedure_review_targets
-            WHERE status IN ('pending','monitoring','blocked') AND next_due<=?
-            ORDER BY next_due,updated,id LIMIT 1""", (stamp,)).fetchone()
+        db.execute(_REQUEUE_EXPIRED, (stamp, stamp))
+        row = db.execute(_SELECT_DUE, (stamp,)).fetchone()
         if row is None:
             db.execute("COMMIT")
             return None

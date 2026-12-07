@@ -260,7 +260,7 @@ class TestSirusAI(unittest.TestCase):
                         time.sleep(0.1)
                     self.assertEqual(n,3,'Output stream should receive all queued events after reconnect')
                     with out.connect(dbout) as con:
-                        rows=con.execute('SELECT seq,kind,content FROM events WHERE job_id=? ORDER BY seq',(job_id,)).fetchall()
+                        rows=con.execute('SELECT seq,kind,content,worker FROM events WHERE job_id=? ORDER BY seq',(job_id,)).fetchall()
                     self.assertEqual([r[1] for r in rows],['queued','started','completed'])
                     self.assertEqual(rows[-1][2], 'TEST ANSWER: Hello dual tunnel')
                     _,health=request('http://127.0.0.1:%d/api/out/health'%out_server.server_port)
@@ -301,7 +301,7 @@ class TestSirusAI(unittest.TestCase):
             job_id = 'd' * 32
             content = 'Large response: ' + ('AI-' * 17000)
             with ai.db_connect(input_db) as con:
-                ai.add_completed_events(con, job_id, content, 'amd')
+                ai.add_completed_events(con, job_id, content, 'amd2')
                 rows = con.execute('SELECT seq,type,content,worker FROM outbox ORDER BY seq').fetchall()
             self.assertGreater(len(rows), 3)
             self.assertTrue(all(len(row[2]) <= ai.OUTPUT_CHUNK_CHARS for row in rows))
@@ -320,11 +320,12 @@ class TestSirusAI(unittest.TestCase):
                     self.assertEqual(status, 200)
                 with out.connect(output_db) as con:
                     received = con.execute(
-                        'SELECT seq,kind,content FROM events WHERE job_id=? ORDER BY seq',
+                        'SELECT seq,kind,content,worker FROM events WHERE job_id=? ORDER BY seq',
                         (job_id,)).fetchall()
                 self.assertEqual(len(received), len(rows))
                 self.assertEqual(''.join(row[2] for row in received if row[1] == 'chunk'), content)
                 self.assertEqual(received[-1][1], 'completed')
+                self.assertTrue(all(row[3] == 'amd2' for row in received))
             finally:
                 gateway.shutdown()
                 gateway.server_close()
