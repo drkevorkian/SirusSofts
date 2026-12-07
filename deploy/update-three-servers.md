@@ -2,8 +2,9 @@
 
 This updates **existing SirusSofts installations**, not Linux packages:
 the local Gentoo AI input router, the existing Sirus node agent on Calculate,
-and the Ubuntu Hestia CMS and AI output gateway. It does not install or update
-Sentinel, alter SSH configuration, or provision accounts or keys. The Calculate
+the existing Sentinel monitor on Calculate, and the Ubuntu Hestia CMS and AI
+output gateway. It does not install new services, alter SSH configuration, or
+provision accounts or keys. The Calculate
 node agent is the existing unprivileged telemetry and fixed-work client; the
 updater does not enable new services or change its configuration.
 
@@ -42,6 +43,11 @@ updater does not enable new services or change its configuration.
   SSH or weaken host verification for this updater. The Gentoo SSH alias for
   Calculate should select this account and its own key with `IdentitiesOnly yes`.
 
+- Independently install the reviewed Sentinel monitor upgrade helper from the
+  Sentinel repository on Calculate, using its private operator instructions.
+  It must be root-owned at `/usr/local/sbin/sirus-upgrade-sentinel-monitor`.
+  Do not copy a Sentinel repository credential to Gentoo or Ubuntu.
+
 ## Each update
 
 On the Calculate console, independently approve the exact reviewed
@@ -53,12 +59,15 @@ On the Calculate console, independently approve the exact reviewed
  mv -T -- "$file" /etc/sirus-calculate-update.approved-sha)
 ```
 
-From the **Gentoo** admin terminal, using that same SHA and your alias names:
+On Calculate, separately stage and approve the reviewed Sentinel monitor
+using its private operator instructions. The two approved revisions need not
+be the same. From the **Gentoo** admin terminal, set `SENTINEL_SHA` to the approved
+Sentinel revision, then use both pins and your aliases:
 
 ```sh
-bash update-three-servers.sh --plan  "$SHA" ubuntu calculate
-bash update-three-servers.sh --check "$SHA" ubuntu calculate
-bash update-three-servers.sh --apply "$SHA" ubuntu calculate
+bash update-three-servers.sh --plan  "$SHA" "$SENTINEL_SHA" ubuntu calculate
+bash update-three-servers.sh --check "$SHA" "$SENTINEL_SHA" ubuntu calculate
+bash update-three-servers.sh --apply "$SHA" "$SENTINEL_SHA" ubuntu calculate
 ```
 
 `--plan` is local only. `--check` contacts both hosts, fetches official
@@ -67,6 +76,8 @@ checks; it does not install files or restart services. It fails if `main` no
 longer matches the approved SHA. `--apply` rechecks all three, prompts before
 making changes, and preserves the existing upstream confirmation prompts.
 Run in a maintenance window; use provider console access for Ubuntu recovery.
+The Sentinel phase updates the existing monitor program only. Optional Sentinel
+services require their own reviewed release paths.
 
 Each host uses its own protected SSH channel and the upstream rollback where
 available. Calculate retains a private copy of the previous client and checks

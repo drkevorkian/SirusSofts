@@ -4,16 +4,17 @@ set -euo pipefail
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
-Usage: bash update-three-servers.sh [--plan|--check|--apply] APPROVED_SHA UBUNTU CALCULATE
+Usage: bash update-three-servers.sh [--plan|--check|--apply] SIRUS_SHA SENTINEL_SHA UBUNTU CALCULATE
 
 Run ON Gentoo. Use two distinct SSH aliases with already verified host keys.
-Use the full reviewed commit from the official SirusSofts main branch.
+Use the full reviewed SirusSofts main and separately approved Sentinel SHAs.
 --plan   Print the plan locally (default; no SSH).
 --check  Check Gentoo locally and both remote hosts without applying changes.
 --apply  Check all three first, then update them one at a time.
 
 Gentoo: existing AI input router. Calculate: existing Sirus node agent.
-Ubuntu: Hestia CMS, then existing AI gateway. No OS or Sentinel updates.
+Ubuntu: Hestia CMS, then existing AI gateway. Calculate also updates the Sentinel monitor.
+No operating-system upgrades or new services.
 Calculate requires a restricted SSH key and its own pinned SHA approval.
 See the setup guide. Never configure the public VPS as an SSH jump host.
 HELP
@@ -26,6 +27,17 @@ role=$1 phase=$2 sha=$3
 [[ $(id -u) == 0 && $sha =~ ^[0-9a-f]{40}$ ]] || fail 'Root and a full approved SHA are required.'
 [[ $phase == --plan || $phase == --apply ]] || fail 'Unexpected phase.'
 case "$role" in
+    sentinel)
+        helper=/usr/local/sbin/sirus-upgrade-sentinel-monitor
+        for path in /usr /usr/local /usr/local/sbin "$helper"; do
+            [[ ! -L $path && $(stat -c '%u' -- "$path") == 0 ]] ||
+                fail 'Missing or unsafe local Sentinel update helper.'
+            perms=$(stat -c '%a' -- "$path")
+            (( (8#$perms & 0022) == 0 )) || fail 'Unsafe local Sentinel helper permissions.'
+        done
+        [[ -f $helper && -x $helper ]] || fail 'Install the separately reviewed Sentinel helper locally.'
+        exec "$helper" "$phase" "$sha"
+        ;;
     ubuntu) grep -qx 'ID=ubuntu' /etc/os-release || fail 'Expected Ubuntu.' ;;
     gentoo|calculate) [[ -f /etc/gentoo-release ]] || fail 'Expected a Gentoo-family host.' ;;
     *) fail 'Unknown server role.' ;;
@@ -122,15 +134,19 @@ esac
 if [[ ${1:-} == --calculate-helper ]]; then
     [[ $# == 1 && $(id -u) == 0 ]] || fail 'Calculate helper requires its exact root-owned command.'
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-    approved=/etc/sirus-calculate-update.approved-sha
-    [[ -f $approved && ! -L $approved && $(stat -c '%u:%a' "$approved") == 0:600 ]] ||
-        fail 'No independent Calculate release approval.'
     IFS= read -r -t 10 -n 64 request || fail 'No Calculate update request.'
-    [[ $request =~ ^(--plan|--apply)\ ([0-9a-f]{40})$ ]] || fail 'Invalid Calculate update request.'
-    phase=${BASH_REMATCH[1]} sha=${BASH_REMATCH[2]}
-    [[ $(stat -c '%s' "$approved") == 41 && $(<"$approved") == "$sha" ]] ||
-        fail 'Calculate has not approved this revision.'
-    worker calculate "$phase" "$sha"
+    [[ $request =~ ^(calculate|sentinel)\ (--plan|--apply)\ ([0-9a-f]{40})$ ]] ||
+        fail 'Invalid Calculate update request.'
+    role=${BASH_REMATCH[1]} phase=${BASH_REMATCH[2]} sha=${BASH_REMATCH[3]}
+    if [[ $role == calculate ]]; then
+        approved=/etc/sirus-calculate-update.approved-sha
+        [[ -f $approved && ! -L $approved && $(stat -c '%u:%a' "$approved") == 0:600 ]] ||
+            fail 'No independent Calculate release approval.'
+        [[ $(stat -c '%s' "$approved") == 41 && $(<"$approved") == "$sha" ]] ||
+            fail 'Calculate has not approved this SirusSofts revision.'
+    fi
+    # The separate local Sentinel helper verifies its own SHA and export digest.
+    worker "$role" "$phase" "$sha"
     exit
 fi
 
@@ -139,17 +155,19 @@ case "${1:-}" in
     -h|--help) usage; exit 0 ;;
     --plan|--check|--apply) mode=$1; shift ;;
 esac
-[[ $# == 3 ]] || { usage >&2; exit 2; }
-sha=$1 ubuntu=$2 calculate=$3
-[[ $sha =~ ^[0-9a-f]{40}$ ]] || fail 'Use a full lowercase 40-character reviewed SHA.'
+[[ $# == 4 ]] || { usage >&2; exit 2; }
+sha=$1 sentinel_sha=$2 ubuntu=$3 calculate=$4
+[[ $sha =~ ^[0-9a-f]{40}$ && $sentinel_sha =~ ^[0-9a-f]{40}$ ]] ||
+    fail 'Use two full lowercase 40-character reviewed SHAs.'
 for host in "$ubuntu" "$calculate"; do
     [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail 'Use a plain SSH alias (no user@, options, or spaces).'
 done
 [[ $ubuntu != "$calculate" ]] || fail 'The Ubuntu and Calculate SSH aliases must be distinct.'
-printf 'Pinned commit: %s\n' "$sha"
+printf 'SirusSofts: %s\nSentinel: %s\n' "$sha" "$sentinel_sha"
 printf '1. Local Gentoo: AI input router\n'
 printf '2. Calculate [%s]: existing Sirus node agent\n' "$calculate"
-printf '3. Ubuntu [%s]: Hestia CMS, then AI output gateway\n' "$ubuntu"
+printf '3. Calculate [%s]: Sentinel monitor\n' "$calculate"
+printf '4. Ubuntu [%s]: Hestia CMS, then AI output gateway\n' "$ubuntu"
 [[ $mode != --plan ]] || exit 0
 [[ -t 0 && -t 1 ]] || fail 'Run --check or --apply in a Gentoo admin terminal.'
 [[ -f /etc/gentoo-release ]] || fail 'Run this command on Gentoo.'
@@ -176,8 +194,10 @@ run_role() {
             else
                 sudo -H -- /bin/bash -c "$body" sirus-update gentoo "$phase" "$sha"
             fi ;;
-        calculate)
-            printf '%s %s\n' "$phase" "$sha" |
+        calculate|sentinel)
+            local pin=$sha
+            [[ $role != sentinel ]] || pin=$sentinel_sha
+            printf '%s %s %s\n' "$role" "$phase" "$pin" |
                 ssh -T -o BatchMode=yes "${ssh_options[@]}" -- "$calculate" sirus-calculate-update ;;
         ubuntu)
             payload="/bin/bash -c $(quote "$body") sirus-update ubuntu $phase $sha"
@@ -191,7 +211,7 @@ for phase in --plan --apply; do
         read -r -p 'All checks passed. Type UPDATE SIRUS to apply this reviewed revision: ' answer
         [[ $answer == 'UPDATE SIRUS' ]] || fail 'Update declined.'
     fi
-    for role in gentoo calculate ubuntu; do
+    for role in gentoo calculate sentinel ubuntu; do
         run_role "$role" "$phase" ||
             fail "$role failed during $phase. Stopped; previously updated hosts are not automatically reverted."
     done

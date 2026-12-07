@@ -9,6 +9,7 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "update-three-servers.sh"
 SHA = "a" * 40
+SENTINEL = "b" * 40
 
 
 class UpdaterTest(unittest.TestCase):
@@ -68,7 +69,7 @@ exec /bin/bash "$TEST_SCRIPT" --calculate-helper
     def terminal(self, mode, answer="", **env):
         master, slave = pty.openpty()
         try:
-            with subprocess.Popen(["/bin/bash", self.path, mode, SHA, "ubuntu", "calculate"],
+            with subprocess.Popen(["/bin/bash", self.path, mode, SHA, SENTINEL, "ubuntu", "calculate"],
                                   stdin=slave, stdout=slave, stderr=slave,
                                   env={**self.env, **env}) as proc:
                 os.close(slave)
@@ -92,9 +93,9 @@ exec /bin/bash "$TEST_SCRIPT" --calculate-helper
                 if line.startswith("worker ")]
 
     def test_plan_is_local_and_bad_values_rejected(self):
-        self.assertEqual(self.plain("--plan", SHA, "ubuntu", "calculate").returncode, 0)
-        for args in [(SHA, "ubuntu", "ubuntu"), ("main", "ubuntu", "calculate"),
-                     (SHA, "ubuntu", "-oBadOption")]:
+        self.assertEqual(self.plain("--plan", SHA, SENTINEL, "ubuntu", "calculate").returncode, 0)
+        for args in [(SHA, SENTINEL, "ubuntu", "ubuntu"), ("main", SENTINEL, "ubuntu", "calculate"),
+                     (SHA, SENTINEL, "ubuntu", "-oBadOption")]:
             self.assertNotEqual(self.plain("--plan", *args).returncode, 0)
         self.assertFalse(self.log.exists())
 
@@ -102,9 +103,14 @@ exec /bin/bash "$TEST_SCRIPT" --calculate-helper
         self.assertEqual(self.terminal("--apply", "UPDATE SIRUS"), 0)
         self.assertEqual(self.worker_calls(), [
             [role, phase] for phase in ("--plan", "--apply")
-            for role in ("gentoo", "calculate", "ubuntu")
+            for role in ("gentoo", "calculate", "sentinel", "ubuntu")
         ])
         self.assertNotIn("ssh gentoo", self.log.read_text())
+
+    def test_sentinel_pin_is_sent_separately(self):
+        self.assertEqual(self.terminal("--check"), 0)
+        self.assertIn(f"worker sentinel --plan {SENTINEL}", self.log.read_text())
+        self.assertIn(f"worker calculate --plan {SHA}", self.log.read_text())
 
     def test_preflight_failure_prevents_apply(self):
         self.assertNotEqual(self.terminal("--apply", "UPDATE SIRUS",
@@ -117,10 +123,10 @@ exec /bin/bash "$TEST_SCRIPT" --calculate-helper
         self.assertNotIn(["ubuntu", "--apply"], self.worker_calls())
 
     def test_calculate_only_accepts_approved_sha_and_fixed_modes(self):
-        for request in ["--apply " + "b" * 40, "whoami", "--apply " + SHA + " extra"]:
+        for request in ["calculate --apply " + SENTINEL, "whoami", "sentinel --apply " + SHA + " extra"]:
             self.assertNotEqual(self.plain("--calculate-helper", data=request + "\n").returncode, 0)
         self.assertFalse(self.log.exists())
-        self.assertEqual(self.plain("--calculate-helper", data=f"--plan {SHA}\n").returncode, 0)
+        self.assertEqual(self.plain("--calculate-helper", data=f"calculate --plan {SHA}\n").returncode, 0)
         self.assertEqual(self.worker_calls(), [["calculate", "--plan"]])
 
 
