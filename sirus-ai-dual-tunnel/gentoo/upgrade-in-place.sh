@@ -3,6 +3,9 @@
 set -Eeuo pipefail
 fail(){ printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 [[ $# -eq 1 ]] || fail 'Usage: bash gentoo/upgrade-in-place.sh --plan|--apply'
+check_python_syntax(){
+  python3 -I -B -S -c 'import sys; from pathlib import Path; path = Path(sys.argv[1]); compile(path.read_bytes(), str(path), "exec", dont_inherit=True)' "$1"
+}
 mode="$1"
 [[ "$mode" == --plan || "$mode" == --apply ]] || fail 'Unknown upgrade mode'
 [[ "$(id -u)" == 0 ]] || fail 'Run as root on the existing Gentoo host'
@@ -16,7 +19,7 @@ db="/var/lib/sirus-ai-dual/input.sqlite3"
   fail 'Existing Gentoo AI router/database or source missing'
 [[ -e /etc/init.d/sirus-ai-input && -f /etc/sirus-ai-dual/secret ]] ||
   fail 'Expected installed input service and secret missing'
-python3 -m py_compile "$src"
+check_python_syntax "$src"
 research_modules=(deterministic_math.py research_loop.py continuous_research.py research_evidence.py research_admin_auth.py research_archive.py research_cold_history.py manual_relationships.py manual_relationship_index.py manual_relationship_context.py manual_relationship_compare.py manual_procedure_dependencies.py procedure_review_queue.py procedure_discovery.py procedure_review_admin.py equipment_attestation.py relationship_scheduler.py feasibility_review.py web_source_summary.py web_research.py manual_summary.py reviewed_specification.py reviewed_spec_receipt.py reviewed_training_candidates.py)
 for file in "${research_modules[@]}"; do
   research_src="$source_dir/sirus-ai-dual-tunnel/gentoo/$file"
@@ -24,7 +27,7 @@ for file in "${research_modules[@]}"; do
   [[ -f "$research_src" && ! -L "$research_src" &&
      ( ! -e "$research_dest" || ( -f "$research_dest" && ! -L "$research_dest" ) ) ]] ||
     fail "Missing or unsafe research module: $file"
-  python3 -m py_compile "$research_src"
+  check_python_syntax "$research_src"
 done
 command -v curl >/dev/null || fail 'curl required'
 [[ -f "$source_dir/sirus-ai-dual-tunnel/gentoo/knowledge.py" ]] ||
@@ -34,8 +37,8 @@ rag_dest="/opt/sirus-ai-dual/gentoo/manual_rag.py"
 root=/srv/sirussofts/storage
 manual_db="$root/databases/pdf_ingest.sqlite3"
 [[ -f "$rag_src" ]] || fail 'Missing approved-manual retrieval module'
-python3 -m py_compile "$rag_src"
-python3 "$rag_src" --check || fail 'Gentoo Python lacks SQLite FTS5'
+check_python_syntax "$rag_src"
+python3 -B "$rag_src" --check || fail 'Gentoo Python lacks SQLite FTS5'
 for cmd in mountpoint setfacl getfacl runuser findmnt blkid; do
   command -v "$cmd" >/dev/null || fail "Missing PDF RAG prerequisite: $cmd"
 done
