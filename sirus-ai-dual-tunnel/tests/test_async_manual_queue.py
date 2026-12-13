@@ -85,6 +85,37 @@ class AsyncManualQueueTests(unittest.TestCase):
             state = con.execute("SELECT state FROM jobs WHERE id=?", (job,)).fetchone()[0]
         self.assertEqual(state, "completed")
 
+    def test_revision_path_is_operator_selected_for_retrieval_and_sync(self):
+        index = Path(self.directory.name) / ("manual_fts." + "a"*40 + ".sqlite3")
+        self.engine.manual_index = index
+        status, _ = self.submit(manual_index_revision="b"*40, manual_index="/not-allowed")
+        self.assertEqual(status, 202)
+        with (mock.patch.object(ai, "augment_manuals", side_effect=lambda m, q, **kw: m) as lookup,
+              mock.patch.object(ai, "choose_worker", return_value=("cpu", ai.CPU)),
+              mock.patch.object(ai, "chat", return_value="Cited answer")):
+            self.assertTrue(self.engine.run_one())
+        self.assertEqual(lookup.call_args.kwargs, {"index": index})
+        stop = threading.Event()
+        with mock.patch.object(ai, "sync_manuals", side_effect=lambda **kw: stop.set()) as sync:
+            ai.manual_index_loop(stop, index)
+        sync.assert_called_once_with(index=index, batch_limit=20)
+
+    def test_invalid_index_revision_refused_before_initialization(self):
+        with (mock.patch.object(sys, "argv", ["input_server.py", "--manual-index-revision", "../outside"]),
+              mock.patch.object(ai, "init_db") as init):
+            with self.assertRaises(SystemExit):
+                ai.main()
+        init.assert_not_called()
+
+    def test_untrusted_selection_refused_before_router_initialization(self):
+        with (mock.patch.object(sys, "argv", ["input_server.py"]),
+              mock.patch.object(ai, "resolve_index_selection",
+                                side_effect=ai.RetrievalUnavailable("Untrusted selection")),
+              mock.patch.object(ai, "init_db") as init):
+            with self.assertRaises(SystemExit):
+                ai.main()
+        init.assert_not_called()
+
     def test_disabled_manuals_skip_lookup(self):
         status, response = self.submit(use_manuals=False, manual_query="")
         self.assertEqual(status, 202)

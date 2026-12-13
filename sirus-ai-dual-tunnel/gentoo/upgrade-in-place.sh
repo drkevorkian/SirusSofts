@@ -2,12 +2,17 @@
 # In-place upgrade only. Does not install or alter SSH, GPU workers or tunnels.
 set -Eeuo pipefail
 fail(){ printf 'FAIL: %s\n' "$*" >&2; exit 1; }
-[[ $# -eq 1 ]] || fail 'Usage: bash gentoo/upgrade-in-place.sh --plan|--apply'
+[[ $# -eq 1 ]] || fail 'Usage: bash gentoo/upgrade-in-place.sh --plan|--stage-index|--check-staged-index|--apply'
 check_python_syntax(){
   python3 -I -B -S -c 'import sys; from pathlib import Path; path = Path(sys.argv[1]); compile(path.read_bytes(), str(path), "exec", dont_inherit=True)' "$1"
 }
+# Check the system SQLite library without importing or executing any checkout
+# module under root, even if a later exact-commit preflight refuses.
+check_fts_support(){
+  python3 -I -B -S -c 'import sqlite3; db = sqlite3.connect(":memory:"); db.execute("CREATE VIRTUAL TABLE t USING fts5(x)"); db.close()'
+}
 mode="$1"
-[[ "$mode" == --plan || "$mode" == --apply ]] || fail 'Unknown upgrade mode'
+[[ "$mode" == --plan || "$mode" == --stage-index || "$mode" == --check-staged-index || "$mode" == --apply ]] || fail 'Unknown upgrade mode'
 [[ "$(id -u)" == 0 ]] || fail 'Run as root on the existing Gentoo host'
 [[ -f /etc/gentoo-release ]] || fail 'Gentoo required'
 command -v rc-service >/dev/null || fail 'OpenRC required'
@@ -38,7 +43,7 @@ root=/srv/sirussofts/storage
 manual_db="$root/databases/pdf_ingest.sqlite3"
 [[ -f "$rag_src" ]] || fail 'Missing approved-manual retrieval module'
 check_python_syntax "$rag_src"
-python3 -B "$rag_src" --check || fail 'Gentoo Python lacks SQLite FTS5'
+check_fts_support || fail 'Gentoo Python lacks SQLite FTS5'
 for cmd in mountpoint setfacl getfacl runuser findmnt blkid; do
   command -v "$cmd" >/dev/null || fail "Missing PDF RAG prerequisite: $cmd"
 done
@@ -59,6 +64,25 @@ expected="$(printenv SIRUS_EXPECTED_COMMIT || true)"
   fail 'Set SIRUS_EXPECTED_COMMIT to the full approved commit SHA'
 [[ "$(git -C "$source_dir" rev-parse HEAD)" == "$expected" ]] ||
   fail 'Checkout does not match approved commit'
+# Separate staging mode does not change ACLs, installed files or services.
+# Requires existing effective access and an explicitly budgeted staging volume.
+if [[ "$mode" == --stage-index ]]; then
+  minimum="${SIRUS_INDEX_MINIMUM_FREE_BYTES:-}"
+  [[ "$minimum" =~ ^[1-9][0-9]{0,17}$ ]] ||
+    fail 'Set SIRUS_INDEX_MINIMUM_FREE_BYTES to a positive byte budget'
+  runuser -u sirusai -- python3 -I -B "$rag_src" --stage-index \
+    --index-revision "$expected" --minimum-free-bytes "$minimum" ||
+    fail 'Index staging failed; installed router and selected index unchanged'
+  echo 'PASS: staged index ready for verification; no router activation'
+  exit 0
+fi
+if [[ "$mode" == --check-staged-index ]]; then
+  runuser -u sirusai -- python3 -I -B "$rag_src" --verify-index \
+    --index-revision "$expected" ||
+    fail 'Staged index verification failed; leave prior index selected'
+  echo 'PASS: staged index verified; no router activation'
+  exit 0
+fi
 if [[ "$mode" == --plan ]]; then
   echo "PASS: Gentoo in-place AI router upgrade preflight (read-only)"
   echo "Source: $src"
@@ -71,6 +95,12 @@ if [[ "$mode" == --plan ]]; then
   echo "Rollback code and consistent DB snapshot kept under /root/sirus-ai-upgrade-backups"
   exit 0
 fi
+# The legacy installer rebuilds the default index and is not a compatible
+# activation/rollback path when a revision selection exists. Refuse even a
+# malformed or dangling marker; no marker is created or modified here.
+[[ ! -e /etc/sirus-ai-dual/manual-index-revision &&
+   ! -L /etc/sirus-ai-dual/manual-index-revision ]] ||
+  fail 'Revision marker present; legacy apply refused, use reviewed staged activation'
 [[ -t 0 && -t 1 ]] || fail 'Interactive terminal required'
 read -rp 'Type UPGRADE GENTOO AI to back up and replace router code: ' answer
 [[ "$answer" == 'UPGRADE GENTOO AI' ]] || fail 'Confirmation mismatch'

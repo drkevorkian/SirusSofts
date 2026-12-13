@@ -7,6 +7,7 @@ Uses SQLite WAL for durable tasks and outbound events. No external modules.
 import argparse
 import ctypes
 from contextlib import contextmanager
+from dataclasses import dataclass, asdict
 import hashlib
 import http.server
 import json
@@ -107,7 +108,7 @@ from research_loop import (validated_spec, read_source, pass_messages,
                            list_local_manuals, pdf_segments)
 from manual_rag import (augment as augment_manuals, sync as sync_manuals,
                         repair_false_no_access, guard_manual_answer, include_source_manifest,
-                        RetrievalUnavailable)
+                        RetrievalUnavailable, resolve_index_selection)
 
 
 @contextmanager
@@ -352,8 +353,70 @@ def model_token_metrics(response):
             "generation_tps":rate}
 
 
+@dataclass(frozen=True)
+class SamplingProfile:
+    """Operator-only interactive sampling; omit unset server defaults.
+
+    Bounds match the separately reviewed local evaluator. Unlike a repeatable
+    benchmark, a normal interactive request does not set a seed by default.
+    Explicit reasoning effort is permitted only when the selected local model
+    advertises the exact level.
+    """
+    temperature: float = 0.55
+    top_k: int | None = None
+    top_p: float | None = None
+    min_p: float | None = None
+    seed: int | None = None
+    reasoning_effort: str | None = None
+
+    def __post_init__(self):
+        for name, value, low, high in (
+                ('temperature', self.temperature, 0, 2),
+                ('top_p', self.top_p, 0.01, 1),
+                ('min_p', self.min_p, 0, 1)):
+            if value is None and name != 'temperature':
+                continue
+            if type(value) not in (int, float) or not low <= value <= high or not math.isfinite(value):
+                raise ValueError('Invalid sampling ' + name)
+        if self.top_k is not None and (type(self.top_k) is not int or not 0 <= self.top_k <= 200):
+            raise ValueError('Invalid sampling top_k')
+        if self.seed is not None and (type(self.seed) is not int or not 0 <= self.seed <= 2**31 - 1):
+            raise ValueError('Invalid sampling seed')
+        if self.reasoning_effort is not None and (
+                not isinstance(self.reasoning_effort, str)
+                or not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', self.reasoning_effort)):
+            raise ValueError('Invalid reasoning effort')
+
+    def parameters(self):
+        return {key: value for key, value in asdict(self).items() if value is not None}
+
+
+DEFAULT_SAMPLING = SamplingProfile()
+MAX_PROPS_BYTES = 1024 * 1024
+
+
+def require_reasoning_effort(url, model_id, effort, timeout):
+    # /props returns capabilities for the active local model, not every model
+    # that might be listed. Never reuse a capability snapshot across workers.
+    assert_local_worker_url(url)
+    with local_open(url + '/props', timeout=min(timeout, 5)) as response:
+        raw = response.read(MAX_PROPS_BYTES + 1)
+    if len(raw) > MAX_PROPS_BYTES:
+        raise ValueError('Local model properties exceed limit')
+    props = json.loads(raw)
+    caps = props.get('chat_template_caps') if isinstance(props,dict) else None
+    if (not isinstance(caps,dict) or props.get('model_alias') != model_id
+            or caps.get('supports_reasoning_effort') is not True):
+        raise ValueError('Selected model does not advertise reasoning effort')
+    levels = caps.get('reasoning_effort_levels')
+    if (not isinstance(levels,list) or not 1 <= len(levels) <= 16
+            or any(not isinstance(v,str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}',v) for v in levels)
+            or effort not in levels):
+        raise ValueError('Reasoning effort not advertised by selected local template')
+
+
 def chat(url, messages, timeout=None, model_id=DEFAULT_MODEL, max_tokens=None,
-         *, include_metrics=False):
+         *, include_metrics=False, sampling_profile=DEFAULT_SAMPLING):
     # Context capacity is chosen by the model server, not fixed to 768 tokens here.
     # Long generations need a configurable timeout; this is not an output cap.
     if timeout is None:
@@ -365,8 +428,10 @@ def chat(url, messages, timeout=None, model_id=DEFAULT_MODEL, max_tokens=None,
         raise ValueError('Invalid local model ID')
     if model_id not in local_model_ids(url):
         raise RuntimeError('Selected local model is not loaded on worker')
+    if type(sampling_profile) is not SamplingProfile:
+        raise ValueError('Invalid local sampling profile')
     request={'model': model_id, 'messages': messages,
-             'temperature': 0.55, 'stream': False}
+             **sampling_profile.parameters(), 'stream': False}
     if max_tokens is not None:
         if type(max_tokens) is not int or not 64 <= max_tokens <= 8192:
             raise ValueError('Invalid output-token limit')
@@ -377,6 +442,8 @@ def chat(url, messages, timeout=None, model_id=DEFAULT_MODEL, max_tokens=None,
     # for every endpoint. Browser requests cannot supply a worker URL.
     lock=WORKER_LOCKS.setdefault(url, threading.RLock())
     with lock:
+        if sampling_profile.reasoning_effort is not None:
+            require_reasoning_effort(url, model_id, sampling_profile.reasoning_effort, timeout)
         with local_open(url + '/v1/chat/completions', data=payload, timeout=timeout) as r:
             data = json.load(r)
     content=str(data['choices'][0]['message']['content'])
@@ -410,7 +477,11 @@ class OutputDispatchStatus:
 
 class Engine:
     def __init__(self, db, secret, gpu_percent=90, knowledge_file=None, *,
-                 gpu_only=False, interactive_amd2=False):
+                 gpu_only=False, interactive_amd2=False, sampling_profile=DEFAULT_SAMPLING, manual_index=None):
+        if type(sampling_profile) is not SamplingProfile:
+            raise ValueError('Invalid local sampling profile')
+        self.sampling_profile = sampling_profile
+        self.manual_index = manual_index
         self.db = db
         self.secret = Path(secret).read_text().strip()
         if len(self.secret) < 32:
@@ -778,7 +849,9 @@ class Engine:
             # the Ubuntu HTTP submission waiting for this approved-source work.
             if use_manuals:
                 try:
-                    prompt_messages=augment_manuals(prompt_messages,manual_query)
+                    index = getattr(self, 'manual_index', None)
+                    prompt_messages = (augment_manuals(prompt_messages, manual_query, index=index)
+                                       if index is not None else augment_manuals(prompt_messages, manual_query))
                 except (RetrievalUnavailable,sqlite3.Error,OSError) as exc:
                     raise RuntimeError('Approved local manual retrieval unavailable') from exc
             if self.knowledge and not skip_knowledge:
@@ -789,8 +862,10 @@ class Engine:
             with db_connect(self.db) as con:
                 con.execute('UPDATE jobs SET worker=? WHERE id=?', (worker, job_id))
                 add_event(con, job_id, 2, 'started', '', worker)
+            sampling_profile = getattr(self, 'sampling_profile', DEFAULT_SAMPLING)
             try:
-                answer = chat(url,prompt_messages,model_id=model_id,max_tokens=max_tokens)
+                answer = chat(url,prompt_messages,model_id=model_id,max_tokens=max_tokens,
+                              sampling_profile=sampling_profile)
             except (TimeoutError, OSError, urllib.error.URLError, ValueError, KeyError, RuntimeError) as exc:
                 if target != 'auto' or worker == 'cpu':
                     raise RuntimeError('Inference request failed on ' + worker) from exc
@@ -799,7 +874,8 @@ class Engine:
                                             exclude=(worker,), **policy)
                 with db_connect(self.db) as con:
                     con.execute('UPDATE jobs SET worker=? WHERE id=?', (worker, job_id))
-                answer = chat(url,prompt_messages,model_id=model_id,max_tokens=max_tokens)
+                answer = chat(url,prompt_messages,model_id=model_id,max_tokens=max_tokens,
+                              sampling_profile=sampling_profile)
             # The retrieved source list is independently verified. A weak local
             # model must not falsely deny all manual access when those excerpts
             # were included. Do not manufacture missing repair steps.
@@ -1097,12 +1173,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.respond(503, {'error': str(e)[:150]})
 
 
-def manual_index_loop(stop):
+def manual_index_loop(stop, index=None):
     # Never write to the ingest database; the private FTS sidecar is derived
     # and can be recreated. Newly approved sources appear after next sync.
     while not stop.is_set():
         try:
-            sync_manuals(batch_limit=20)
+            if index is None:
+                sync_manuals(batch_limit=20)
+            else:
+                sync_manuals(index=index, batch_limit=20)
         except (OSError, sqlite3.Error, RetrievalUnavailable, ValueError) as error:
             print('Manual index sync unavailable:',type(error).__name__,file=sys.stderr,flush=True)
         stop.wait(60)
@@ -1120,19 +1199,37 @@ def main():
     ap.add_argument('--workers', type=int, default=2)
     ap.add_argument('--knowledge-file',default=os.environ.get('SIRUS_AI_KNOWLEDGE_FILE',''),
                     help='Optional local reviewed JSONL knowledge file')
+    ap.add_argument('--manual-index-revision', help='Exact commit of an already staged derived index')
+    ap.add_argument('--sampling-temperature', type=float, default=0.55)
+    ap.add_argument('--sampling-top-k', type=int)
+    ap.add_argument('--sampling-top-p', type=float)
+    ap.add_argument('--sampling-min-p', type=float)
+    ap.add_argument('--sampling-seed', type=int)
+    ap.add_argument('--reasoning-effort', help='Exact advertised local model reasoning effort')
     args = ap.parse_args()
+    try:
+        sampling = SamplingProfile(args.sampling_temperature, args.sampling_top_k,
+                                   args.sampling_top_p, args.sampling_min_p, args.sampling_seed,
+                                   args.reasoning_effort)
+    except ValueError as error:
+        ap.error(str(error))
     if not (0 <= args.gpu_percent <= 100 and 1 <= args.workers <= 4):
         ap.error('Invalid GPU percentage or worker count')
+    try:
+        manual_index = resolve_index_selection(args.manual_index_revision)
+    except (ValueError, OSError, sqlite3.Error, RetrievalUnavailable):
+        ap.error('Staged manual index unavailable')
     init_db(args.db)
     engine = Engine(args.db,args.secret,args.gpu_percent,args.knowledge_file,
-                    gpu_only=args.gpu_only,interactive_amd2=args.interactive_amd2)
+                    gpu_only=args.gpu_only,interactive_amd2=args.interactive_amd2,
+                    sampling_profile=sampling, manual_index=manual_index)
     for _ in range(args.workers):
         threading.Thread(target=engine.worker_loop, daemon=True).start()
     threading.Thread(target=engine.dispatch_loop, daemon=True).start()
     threading.Thread(target=role_thread, args=('learn',engine.research_loop), daemon=True).start()
     threading.Thread(target=role_thread, args=('learn',engine.continuous_loop), daemon=True).start()
     threading.Thread(target=role_thread, args=('learn',engine.continuous_inventory_loop), daemon=True).start()
-    threading.Thread(target=role_thread,args=('learn',manual_index_loop,engine.stop),daemon=True).start()
+    threading.Thread(target=role_thread,args=('learn',manual_index_loop,engine.stop,manual_index),daemon=True).start()
     server = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     server.engine = engine
     print('Sirus AI INPUT listening on 127.0.0.1:%s' % args.port, flush=True)

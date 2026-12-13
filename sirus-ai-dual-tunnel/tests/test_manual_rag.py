@@ -1,5 +1,6 @@
 """Offline RAG: only approved manuals, exact source pages, revocations, FTS sync."""
 import importlib.util
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -45,6 +46,333 @@ class ManualRagTests(unittest.TestCase):
         con.execute("INSERT INTO excerpts(sha256,page,part,text) VALUES (?,?,?,?)",
                     (sha,page,1,text))
         con.close()
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0,
+                         "requires unprivileged POSIX test process")
+    def test_index_preflight_checks_actual_access_without_building(self):
+        self.add("a"*64, "Test Manual.pdf", "approved", 1, "Synthetic fixture")
+        selected = self.index.with_name("manual_fts."+"b"*40+".sqlite3")
+        before = self.source.read_bytes()
+        rag.preflight_index_build(self.source, selected, minimum_free_bytes=1)
+        self.assertFalse(selected.exists())
+        self.assertEqual(self.source.read_bytes(), before)
+        with self.assertRaises(rag.RetrievalUnavailable):
+            rag.preflight_index_build(self.source, selected, minimum_free_bytes=10**30)
+        self.source.chmod(0)
+        try:
+            with self.assertRaises(rag.RetrievalUnavailable):
+                rag.preflight_index_build(self.source, selected, minimum_free_bytes=1)
+        finally:
+            self.source.chmod(0o600)
+        selected.parent.chmod(0o500)
+        try:
+            with self.assertRaises(rag.RetrievalUnavailable):
+                rag.preflight_index_build(self.source, selected, minimum_free_bytes=1)
+        finally:
+            selected.parent.chmod(0o700)
+        file = Path(str(selected)+"-wal")
+        file.symlink_to(self.source)
+        with self.assertRaises(rag.RetrievalUnavailable):
+            rag.preflight_index_build(self.source, selected, minimum_free_bytes=1)
+        self.assertFalse(selected.exists())
+
+    def test_preflight_rejects_bad_schema_and_root(self):
+        with mock.patch.object(rag.os, "geteuid", return_value=0, create=True):
+            with self.assertRaises(rag.RetrievalUnavailable):
+                rag.preflight_index_build(self.source, self.index, minimum_free_bytes=1)
+        with mock.patch.object(rag.os, "geteuid", return_value=1000, create=True):
+            bad = self.source.with_name("bad.sqlite3")
+            con = sqlite3.connect(bad)
+            con.execute("CREATE TABLE other(x)")
+            con.close()
+            with self.assertRaises(sqlite3.Error):
+                rag.preflight_index_build(bad, self.index, minimum_free_bytes=1)
+        self.assertFalse(self.index.exists())
+
+    def test_verify_staged_index_rejects_stale_source_and_mapping(self):
+        a, b = "a"*64, "b"*64
+        self.add(a, "Test Manual.pdf", "approved", 1, "Synthetic fixture one.")
+        self.add(b, "Second Manual.pdf", "ready", 0, "Synthetic fixture two.")
+        selected = self.index.with_name("manual_fts."+"b"*40+".sqlite3")
+        rag.sync(self.source, selected)
+        self.assertEqual(rag.verify_staged_index(self.source, selected),
+                         {"approved_documents": 1, "indexed_parts": 1})
+        con = ingest.connect(self.disk)
+        con.execute("UPDATE documents SET reviewed=1,status='approved' WHERE sha256=?", (b,))
+        con.close()
+        with self.assertRaises(rag.RetrievalUnavailable):
+            rag.verify_staged_index(self.source, selected)
+        rag.sync(self.source, selected)
+        self.assertEqual(rag.verify_staged_index(self.source, selected),
+                         {"approved_documents": 2, "indexed_parts": 2})
+        con = sqlite3.connect(selected)
+        with con:
+            con.execute("DELETE FROM manual_fts WHERE rowid=(SELECT min(rowid) FROM indexed_parts)")
+        con.close()
+        with self.assertRaises(rag.RetrievalUnavailable):
+            rag.verify_staged_index(self.source, selected)
+        self.assertFalse(self.index.exists())
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0,
+                         "requires unprivileged POSIX test process")
+    def test_stage_new_revision_never_overwrites_prior_or_existing_candidate(self):
+        rev = "c"*40
+        self.add("a"*64, "Test Manual.pdf", "approved", 1, "Synthetic fixture")
+        rag.sync(self.source, self.index)
+        prior = self.index.read_bytes()
+        with mock.patch.object(rag, "INDEX", self.index), mock.patch.object(rag, "SOURCE", self.source):
+            selected = rag.revision_index(rev)
+            with mock.patch.object(sys, "argv", ["manual_rag.py", "--stage-index",
+                    "--index-revision", rev, "--minimum-free-bytes", "1"]):
+                rag.main()
+            self.assertEqual(rag.verify_staged_index(self.source, selected),
+                             {"approved_documents": 1, "indexed_parts": 1})
+            self.assertEqual(selected.stat().st_mode & 0o777, 0o600)
+            existing = selected.read_bytes()
+            with self.assertRaises(rag.RetrievalUnavailable):
+                rag.stage_new_index(self.source, rev, minimum_free_bytes=1)
+            self.assertEqual(selected.read_bytes(), existing)
+            other = rag.revision_index("d"*40)
+            journal = Path(str(other)+"-journal")
+            journal.write_bytes(b"synthetic prior sidecar")
+            with self.assertRaises(rag.RetrievalUnavailable):
+                rag.stage_new_index(self.source, "d"*40, minimum_free_bytes=1)
+            self.assertFalse(other.exists())
+            self.assertEqual(journal.read_bytes(), b"synthetic prior sidecar")
+        self.assertEqual(self.index.read_bytes(), prior)
+
+    @unittest.skipUnless(hasattr(os, "geteuid"), "POSIX ownership required")
+    def test_installed_index_selection_requires_trusted_regular_file(self):
+        config = self.disk / "config"
+        config.mkdir(mode=0o711)
+        marker = config / "manual-index-revision"
+        trust = os.geteuid()
+        self.assertIsNone(rag.read_index_selection(marker, trusted_uid=trust))
+        marker.write_bytes(b"a"*40+b"\n")
+        marker.chmod(0o644)
+        self.assertEqual(rag.read_index_selection(marker, trusted_uid=trust), "a"*40)
+        with self.assertRaises(rag.RetrievalUnavailable):
+            rag.read_index_selection(marker, trusted_uid=trust+1)
+        marker.chmod(0o666)
+        with self.assertRaises(rag.RetrievalUnavailable):
+            rag.read_index_selection(marker, trusted_uid=trust)
+        marker.chmod(0o644)
+        marker.write_bytes(b"A"*40+b"\n")
+        with self.assertRaises(rag.RetrievalUnavailable):
+            rag.read_index_selection(marker, trusted_uid=trust)
+        marker.write_bytes(b"a"*40+b"\n"*2)
+        with self.assertRaises(rag.RetrievalUnavailable):
+            rag.read_index_selection(marker, trusted_uid=trust)
+        link = config / "alias"
+        link.symlink_to(marker)
+        with self.assertRaises(OSError):
+            rag.read_index_selection(link, trusted_uid=trust)
+        config.chmod(0o777)
+        with self.assertRaises(rag.RetrievalUnavailable):
+            rag.read_index_selection(marker, trusted_uid=trust)
+
+    @unittest.skipUnless(hasattr(os, "geteuid"), "POSIX ownership required")
+    def test_marker_compare_replace_and_restore(self):
+        config = self.disk / "config"
+        config.mkdir(mode=0o711)
+        marker = config / "manual-index-revision"
+        trust = os.geteuid()
+        a, b = "a"*40, "b"*40
+        def replace(expected, replacement):
+            rag.replace_index_selection(marker, expected=expected,
+                                        replacement=replacement, trusted_uid=trust)
+        replace(None, a)
+        self.assertEqual(marker.read_bytes(), (a+"\n").encode())
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o644)
+        prior = marker.read_bytes()
+        with self.assertRaises(rag.RetrievalUnavailable):
+            replace(None, b)
+        self.assertEqual(marker.read_bytes(), prior)
+        lock_fd = os.open(config, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            rag.fcntl.flock(lock_fd, rag.fcntl.LOCK_EX | rag.fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                replace(a, b)
+        finally:
+            os.close(lock_fd)
+        self.assertEqual(marker.read_bytes(), prior)
+        with mock.patch.object(rag.os, "replace", side_effect=OSError("synthetic failure")):
+            with self.assertRaises(OSError):
+                replace(a, b)
+        self.assertEqual(marker.read_bytes(), prior)
+        self.assertEqual(list(config.iterdir()), [marker])
+        replace(a, b)
+        self.assertEqual(rag.read_index_selection(marker, trusted_uid=trust), b)
+        replace(b, a)
+        self.assertEqual(marker.read_bytes(), prior)
+        replace(a, None)
+        self.assertFalse(marker.exists())
+        self.assertEqual(list(config.iterdir()), [])
+
+    @unittest.skipUnless(hasattr(os, "geteuid"), "POSIX ownership required")
+    def test_activation_switch_and_recovery_in_disposable_fixture(self):
+        config = self.disk / "config"
+        config.mkdir(mode=0o711)
+        marker = config / "manual-index-revision"
+        trust = os.geteuid()
+        revision = "b"*40
+        self.add("a"*64, "Manual.pdf", "approved", 1, "Synthetic text")
+        rag.sync(self.source, self.index)
+        prior_bytes = self.index.read_bytes()
+        with mock.patch.object(rag, "INDEX", self.index):
+            candidate = rag.revision_index(revision)
+            rag.stage_new_index(self.source, revision, minimum_free_bytes=1)
+            calls = []
+            state = {"running": True, "reject_candidate": True, "refuse_stop": False}
+            def selected():
+                return rag.read_index_selection(marker, trusted_uid=trust)
+            def stop():
+                calls.append(("stop", selected()))
+                if state["refuse_stop"]:
+                    return False
+                state["running"] = False
+                return True
+            def start():
+                calls.append(("start", selected()))
+                state["running"] = True
+                return True
+            def healthy():
+                return state["running"] and not (state["reject_candidate"] and selected() == revision)
+            def verify():
+                calls.append(("verify", selected()))
+                rag.verify_staged_index(self.source, candidate)
+            def activate():
+                rag.activate_staged_index(marker, revision, verify=verify,
+                    stop_router=stop, start_router=start, healthy=healthy, trusted_uid=trust)
+            with self.assertRaisesRegex(rag.RetrievalUnavailable, "prior router recovered"):
+                activate()
+            self.assertEqual(calls, [("verify", None), ("stop", None), ("verify", None),
+                ("start", revision), ("stop", revision), ("start", None)])
+            self.assertTrue(state["running"])
+            self.assertFalse(marker.exists())
+            calls.clear()
+            state["refuse_stop"] = True
+            with self.assertRaisesRegex(rag.RetrievalUnavailable, "quiescence not confirmed"):
+                activate()
+            self.assertFalse(marker.exists())
+            self.assertEqual(calls, [("verify", None), ("stop", None)])
+            calls.clear()
+            state["refuse_stop"] = False
+            state["reject_candidate"] = False
+            activate()
+            self.assertEqual(selected(), revision)
+            self.assertTrue(state["running"])
+            self.assertEqual(calls, [("verify", None), ("stop", None), ("verify", None), ("start", revision)])
+        self.assertEqual(self.index.read_bytes(), prior_bytes)
+
+    @unittest.skipUnless(hasattr(os, "geteuid"), "POSIX ownership required")
+    def test_code_and_selection_restore_before_prior_restart(self):
+        config = self.disk / "config"
+        config.mkdir(mode=0o711)
+        marker = config / "manual-index-revision"
+        code = config / "synthetic_router.py"
+        code.write_bytes(b"prior")
+        trust = os.geteuid()
+        revision = "b"*40
+        running = True
+        starts = []
+        def stop():
+            nonlocal running
+            running = False
+            return True
+        def start():
+            nonlocal running
+            running = True
+            selected = rag.read_index_selection(marker, trusted_uid=trust)
+            starts.append((code.read_bytes(), selected))
+            return True
+        def healthy():
+            return running and code.read_bytes() == b"prior"
+        def install():
+            self.assertFalse(running)
+            code.write_bytes(b"candidate")
+        def restore():
+            self.assertFalse(running)
+            code.write_bytes(b"prior")
+        def activate(install_code, restore_code):
+            rag.activate_staged_index(marker, revision, verify=lambda: None,
+                stop_router=stop, start_router=start, healthy=healthy,
+                install_code=install_code, restore_code=restore_code, trusted_uid=trust)
+        with self.assertRaisesRegex(rag.RetrievalUnavailable, "prior router recovered"):
+            activate(install, restore)
+        self.assertEqual(starts, [(b"candidate", revision), (b"prior", None)])
+        self.assertTrue(running)
+        self.assertFalse(marker.exists())
+        starts.clear()
+        def partial_install():
+            install()
+            raise OSError("synthetic interrupted copy")
+        with self.assertRaisesRegex(rag.RetrievalUnavailable, "prior router recovered"):
+            activate(partial_install, restore)
+        self.assertEqual(starts, [(b"prior", None)])
+        self.assertFalse(marker.exists())
+        def failed_restore():
+            raise OSError("synthetic restoration failure")
+        with self.assertRaisesRegex(rag.RetrievalUnavailable, "keep router stopped"):
+            activate(install, failed_restore)
+        self.assertFalse(running)
+        self.assertEqual(code.read_bytes(), b"candidate")
+        self.assertEqual(rag.read_index_selection(marker, trusted_uid=trust), revision)
+
+    @unittest.skipUnless(hasattr(os, "geteuid"), "POSIX ownership required")
+    def test_activation_lock_refuses_overlap_before_service_operations(self):
+        config = self.disk / "config"
+        config.mkdir(mode=0o711)
+        marker = config / "manual-index-revision"
+        trust = os.geteuid()
+        operation = mock.Mock()
+        lock = config / ".manual-index-activation.lock"
+        with rag.index_activation_lock(marker, trusted_uid=trust):
+            self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(BlockingIOError):
+                rag.activate_staged_index(marker, "a"*40, verify=operation,
+                    stop_router=operation, start_router=operation,
+                    healthy=operation, trusted_uid=trust)
+            operation.assert_not_called()
+        with rag.index_activation_lock(marker, trusted_uid=trust):
+            self.assertFalse(marker.exists())
+        lock.chmod(0o666)
+        with self.assertRaises(rag.RetrievalUnavailable):
+            with rag.index_activation_lock(marker, trusted_uid=trust):
+                self.fail("unsafe lock accepted")
+
+    def test_startup_selection_conflict_and_legacy_default(self):
+        rev = "e"*40
+        with (mock.patch.object(rag, "INDEX", self.index),
+              mock.patch.object(rag, "SOURCE", self.source),
+              mock.patch.object(rag, "read_index_selection", return_value=None) as configured):
+            self.assertIsNone(rag.resolve_index_selection(None))
+            selected = rag.revision_index(rev)
+            rag.sync(self.source, selected)
+            self.assertEqual(rag.resolve_index_selection(rev), selected)
+            configured.return_value = rev
+            self.assertEqual(rag.resolve_index_selection(None), selected)
+            self.assertEqual(rag.resolve_index_selection(rev), selected)
+            with self.assertRaises(rag.RetrievalUnavailable):
+                rag.resolve_index_selection("f"*40)
+
+    def test_revision_index_only_fixed_sibling_and_existing_schema(self):
+        rev = "a"*40
+        with mock.patch.object(rag, "INDEX", self.index), mock.patch.object(rag, "SOURCE", self.source):
+            selected = rag.revision_index(rev)
+            self.assertEqual(selected, self.index.with_name("manual_fts."+rev+".sqlite3"))
+            for invalid in ("../outside", "a"*39, "A"*40, "a"*41):
+                with self.assertRaises(ValueError):
+                    rag.revision_index(invalid)
+            with self.assertRaises(rag.RetrievalUnavailable):
+                rag.validate_existing_index(selected)
+            con = sqlite3.connect(selected)
+            con.close()
+            with self.assertRaises(rag.RetrievalUnavailable):
+                rag.validate_existing_index(selected)
+            rag.sync(self.source, selected)
+            rag.validate_existing_index(selected)
+            self.assertFalse(self.index.exists())
 
     def test_only_approved_and_page_attributed(self):
         a,b,c="a"*64,"b"*64,"c"*64

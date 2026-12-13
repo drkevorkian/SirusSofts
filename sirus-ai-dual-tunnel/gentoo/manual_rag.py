@@ -8,16 +8,22 @@ No network, embeddings API, external model, or auto-approval.
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
+import fcntl
+from contextlib import closing, contextmanager
 from pathlib import Path
 import os
 import re
 import sqlite3
+import shutil
+import stat
 import threading
+import tempfile
 import time
+from typing import Callable
 
 SOURCE = Path("/srv/sirussofts/storage/databases/pdf_ingest.sqlite3")
 INDEX = Path("/srv/sirussofts/storage/rag/manual_fts.sqlite3")
+INDEX_SELECTION = Path("/etc/sirus-ai-dual/manual-index-revision")
 STOP = set(("what which when where who why how this that these those them "
             "about could would should from into have with your each tell "
             "please show give detail details manual manuals "
@@ -30,6 +36,236 @@ class RetrievalUnavailable(RuntimeError):
     pass
 
 
+def revision_index(revision: str) -> Path:
+    """Select a fixed sibling filename from an operator-pinned source commit."""
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Invalid manual index revision")
+    return INDEX.with_name(f"manual_fts.{revision}.sqlite3")
+
+
+
+def read_index_selection(path: Path, *, trusted_uid: int = 0) -> str | None:
+    """Read a bounded, trusted startup-only selection; absent means legacy default."""
+    try:
+        parent = path.parent.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != trusted_uid
+            or parent.st_mode & 0o022):
+        raise RetrievalUnavailable("Untrusted index selection directory")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != trusted_uid
+                or info.st_mode & 0o022 or info.st_nlink != 1 or info.st_size != 41):
+            raise RetrievalUnavailable("Untrusted index selection file")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            value = stream.read(42)
+        if not re.fullmatch(rb"[0-9a-f]{40}\n", value):
+            raise RetrievalUnavailable("Malformed index selection")
+        return value[:-1].decode("ascii")
+    finally:
+        os.close(fd)
+
+
+
+def replace_index_selection(path: Path, *, expected: str | None, replacement: str | None,
+                            trusted_uid: int = 0) -> None:
+    """Compare and replace a trusted marker; caller must keep the router quiesced.
+
+    On an I/O error after the directory entry changes, the caller must reread
+    the marker before attempting restoration. This does not start/stop services.
+    """
+    if os.geteuid() != trusted_uid:
+        raise RetrievalUnavailable("Index selection requires its trusted operator")
+    for revision in (expected, replacement):
+        if revision is not None and not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise ValueError("Invalid index selection revision")
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    temp = None
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != trusted_uid or info.st_mode & 0o022:
+            raise RetrievalUnavailable("Untrusted index selection directory")
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if read_index_selection(path, trusted_uid=trusted_uid) != expected:
+            raise RetrievalUnavailable("Index selection changed; refusing replacement")
+        if expected == replacement:
+            return
+        if replacement is None:
+            path.unlink()
+        else:
+            fd, name = tempfile.mkstemp(prefix=".manual-index-", dir=path.parent)
+            temp = Path(name)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write((replacement + "\n").encode("ascii"))
+                stream.flush()
+                os.fchmod(stream.fileno(), 0o644)
+                os.fsync(stream.fileno())
+            os.replace(temp, path)
+            temp = None
+        os.fsync(directory)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+        os.close(directory)
+
+
+
+@contextmanager
+def index_activation_lock(path: Path, *, trusted_uid: int = 0):
+    """Serialize cooperating whole-upgrade transactions, without waiting."""
+    if os.geteuid() != trusted_uid:
+        raise RetrievalUnavailable("Index activation requires its trusted operator")
+    parent = path.parent.stat(follow_symlinks=False)
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != trusted_uid
+            or parent.st_mode & 0o022):
+        raise RetrievalUnavailable("Untrusted index selection directory")
+    lock_path = path.with_name(".manual-index-activation.lock")
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != trusted_uid
+                or info.st_nlink != 1 or info.st_mode & 0o077):
+            raise RetrievalUnavailable("Untrusted index activation lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def activate_staged_index(path: Path, revision: str, *,
+                          verify: Callable[[], None],
+                          stop_router: Callable[[], bool],
+                          start_router: Callable[[], bool],
+                          healthy: Callable[[], bool],
+                          install_code: Callable[[], None] | None = None,
+                          restore_code: Callable[[], None] | None = None,
+                          trusted_uid: int = 0) -> None:
+    """Run the complete staged transaction under the trusted activation lock."""
+    with index_activation_lock(path, trusted_uid=trusted_uid):
+        _activate_staged_index_locked(path, revision, verify=verify,
+            stop_router=stop_router, start_router=start_router, healthy=healthy,
+            install_code=install_code, restore_code=restore_code, trusted_uid=trusted_uid)
+
+
+def _activate_staged_index_locked(path: Path, revision: str, *,
+                          verify: Callable[[], None],
+                          stop_router: Callable[[], bool],
+                          start_router: Callable[[], bool],
+                          healthy: Callable[[], bool],
+                          install_code: Callable[[], None] | None = None,
+                          restore_code: Callable[[], None] | None = None,
+                          trusted_uid: int = 0) -> None:
+    """Switch a staged derived index with rollback on failed service health.
+
+    The public wrapper serializes cooperating upgrades. Caller provides
+    verified fixed service operations and code/version compatibility.
+    No service control or command execution is implemented here.
+    """
+    if os.geteuid() != trusted_uid:
+        raise RetrievalUnavailable("Index activation requires its trusted operator")
+    if (install_code is None) != (restore_code is None):
+        raise ValueError("Code installation requires matching restoration")
+    revision_index(revision)
+    prior = read_index_selection(path, trusted_uid=trusted_uid)
+    verify()
+    if not healthy():
+        raise RetrievalUnavailable("Prior router is not healthy; no change made")
+    if prior == revision:
+        if install_code is not None:
+            raise RetrievalUnavailable("Revision already selected; review before code replacement")
+        return
+    if not stop_router():
+        raise RetrievalUnavailable("Router quiescence not confirmed; no selection changed")
+    start_attempted = False
+    code_attempted = False
+    try:
+        verify()
+        if install_code is not None:
+            code_attempted = True
+            install_code()
+        replace_index_selection(path, expected=prior, replacement=revision,
+                                trusted_uid=trusted_uid)
+        start_attempted = True
+        if not start_router() or not healthy():
+            raise RetrievalUnavailable("Candidate router failed health check")
+    except Exception:
+        # Never restore an index selection while a candidate may still be active.
+        if start_attempted and not stop_router():
+            raise RetrievalUnavailable("Candidate quiescence not confirmed; manual recovery required")
+        current = read_index_selection(path, trusted_uid=trusted_uid)
+        if current not in (prior, revision):
+            raise RetrievalUnavailable("Index selection drifted; manual recovery required")
+        if code_attempted:
+            assert restore_code is not None
+            try:
+                restore_code()
+            except Exception as error:
+                raise RetrievalUnavailable("Prior code restoration failed; keep router stopped") from error
+        if current == revision:
+            replace_index_selection(path, expected=revision, replacement=prior,
+                                    trusted_uid=trusted_uid)
+        if not start_router() or not healthy():
+            raise RetrievalUnavailable("Prior selection restored; router recovery unverified")
+        raise RetrievalUnavailable("Candidate activation failed; prior router recovered")
+
+
+def resolve_index_selection(explicit_revision: str | None) -> Path | None:
+    """Resolve operator startup choices, refusing conflicting selections."""
+    configured = read_index_selection(INDEX_SELECTION)
+    if configured is not None and explicit_revision not in (None, configured):
+        raise RetrievalUnavailable("Conflicting index selection")
+    revision = configured if configured is not None else explicit_revision
+    if revision is None:
+        return None
+    index = revision_index(revision)
+    validate_existing_index(index)
+    return index
+
+
+def validate_existing_index(index: Path) -> None:
+    """Require an already staged index before starting a revisioned router."""
+    checked_paths(SOURCE, index)
+    with closing(connect_index(index)) as con:
+        for table in ("indexed_docs", "indexed_parts", "manual_fts"):
+            # These names are fixed internal schema constants, not inputs.
+            if con.execute("SELECT name FROM sqlite_master WHERE name=?",
+                           (table,)).fetchone() is None:
+                raise RetrievalUnavailable("Manual search index schema unavailable")
+
+
+def verify_staged_index(source: Path, index: Path) -> dict[str, int]:
+    """Point-in-time, read-only structural and approved-source revision check."""
+    checked_paths(source, index)
+    with closing(connect_source(source)) as src, closing(connect_index(index)) as dst:
+        src.execute("BEGIN")
+        dst.execute("BEGIN")
+        if [r[0] for r in dst.execute("PRAGMA quick_check")] != ["ok"]:
+            raise RetrievalUnavailable("Staged index integrity check failed")
+        approved = {r["sha256"]: int(r["updated_at"]) for r in src.execute(
+            "SELECT sha256,updated_at FROM documents "
+            "WHERE status='approved' AND reviewed=1 AND excerpts>0")}
+        indexed = {r["sha256"]: int(r["updated_at"]) for r in dst.execute(
+            "SELECT sha256,updated_at FROM indexed_docs")}
+        if indexed != approved:
+            raise RetrievalUnavailable("Staged index source revisions changed")
+        parts = dst.execute("SELECT count(*) FROM indexed_parts").fetchone()[0]
+        fts = dst.execute("SELECT count(*) FROM manual_fts").fetchone()[0]
+        if parts != fts or dst.execute("""
+              SELECT 1 FROM indexed_parts p
+              LEFT JOIN indexed_docs d ON p.sha256=d.sha256
+              LEFT JOIN manual_fts f ON p.rowid=f.rowid
+              WHERE d.sha256 IS NULL OR f.rowid IS NULL LIMIT 1
+              """).fetchone() is not None:
+            raise RetrievalUnavailable("Staged index mapping incomplete")
+        return {"approved_documents": len(approved), "indexed_parts": parts}
+
+
 def checked_paths(source: Path, index: Path):
     base = source.parent.parent
     if not base.is_dir() or base.is_symlink() or not os.path.ismount(base):
@@ -38,6 +274,64 @@ def checked_paths(source: Path, index: Path):
             index.is_symlink() or not index.parent.is_dir() or
             index.parent.is_symlink()):
         raise RetrievalUnavailable("Manual corpus or private index unavailable")
+
+
+def preflight_index_build(source: Path, index: Path, *, minimum_free_bytes: int) -> None:
+    """Check current service-user access without modifying ACLs or building FTS."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        raise RetrievalUnavailable("Run the index preflight as the inference service user")
+    if type(minimum_free_bytes) is not int or minimum_free_bytes <= 0:
+        raise ValueError("Positive minimum free bytes required")
+    checked_paths(source, index)
+    access_options = {"effective_ids": True} if os.access in os.supports_effective_ids else {}
+    for parent in (source.parent, index.parent):
+        if not os.access(parent, os.X_OK, **access_options):
+            raise RetrievalUnavailable("Manual storage is not traversable")
+    if not os.access(source, os.R_OK, **access_options):
+        raise RetrievalUnavailable("Manual corpus not readable")
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(str(source) + suffix)
+        if sidecar.is_symlink() or (sidecar.exists() and
+            (not sidecar.is_file() or not os.access(sidecar, os.R_OK, **access_options))):
+            raise RetrievalUnavailable("Manual corpus sidecar not readable")
+    if not os.access(index.parent, os.W_OK | os.X_OK, **access_options):
+        raise RetrievalUnavailable("Private index directory not writable")
+    if index.exists() and (not index.is_file() or not os.access(index, os.R_OK | os.W_OK, **access_options)):
+        raise RetrievalUnavailable("Staged index file not writable")
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(str(index) + suffix)
+        if sidecar.is_symlink() or (sidecar.exists() and
+            (not sidecar.is_file() or not os.access(sidecar, os.R_OK | os.W_OK, **access_options))):
+            raise RetrievalUnavailable("Staged index sidecar not writable")
+    if shutil.disk_usage(index.parent).free < minimum_free_bytes:
+        raise RetrievalUnavailable("Insufficient free space for staged index")
+    # Exercise actual read-only SQLite access (SQLite may maintain WAL/SHM
+    # coordination files). Do not grant permissions or mutate the source DB.
+    with closing(connect_source(source)) as con:
+        con.execute("SELECT sha256, updated_at FROM documents LIMIT 1").fetchone()
+        con.execute("SELECT sha256, page, part, text FROM excerpts LIMIT 1").fetchone()
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE VIRTUAL TABLE preflight USING fts5(x)")
+
+
+
+def stage_new_index(source: Path, revision: str, *, minimum_free_bytes: int) -> dict[str, int]:
+    """Build and verify a new revision without selecting or overwriting any index."""
+    index = revision_index(revision)
+    preflight_index_build(source, index, minimum_free_bytes=minimum_free_bytes)
+    if index.exists() or index.is_symlink():
+        raise RetrievalUnavailable("Existing staged index; refusing replacement")
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(str(index) + suffix)
+        if sidecar.exists() or sidecar.is_symlink():
+            raise RetrievalUnavailable("Existing staged index sidecar; review before retry")
+    # Reserve the previously nonexistent destination exclusively. Never modify
+    # an existing revision (which could be the currently active index).
+    fd = os.open(index, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    # A failed build deliberately leaves its candidate unselected for review.
+    sync(source, index, progress=True)
+    return verify_staged_index(source, index)
 
 
 def connect_source(path: Path):
@@ -1022,16 +1316,55 @@ def main():
     parser.add_argument("--sync", action="store_true")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--query", default="")
+    parser.add_argument("--index-revision", help="Exact source commit for separate derived-index path")
+    parser.add_argument("--preflight-index", action="store_true")
+    parser.add_argument("--verify-index", action="store_true")
+    parser.add_argument("--stage-index", action="store_true")
+    parser.add_argument("--minimum-free-bytes", type=int)
     args = parser.parse_args()
+    try:
+        index = revision_index(args.index_revision) if args.index_revision is not None else INDEX
+    except ValueError as error:
+        parser.error(str(error))
+    if args.stage_index:
+        if (args.preflight_index or args.verify_index or args.check or args.sync or args.query
+                or args.index_revision is None or args.minimum_free_bytes is None):
+            parser.error("Index staging requires revision and minimum-free-bytes only")
+        try:
+            print(stage_new_index(SOURCE, args.index_revision,
+                                  minimum_free_bytes=args.minimum_free_bytes))
+        except (OSError, ValueError, sqlite3.Error, RetrievalUnavailable):
+            parser.exit(1, "Staged index build/verification failed; no index selected. Review candidate before retry.\n")
+        print("PASS: new revision staged and verified; no index selected")
+        return
+    if args.preflight_index:
+        if args.verify_index or args.check or args.sync or args.query or args.index_revision is None or args.minimum_free_bytes is None:
+            parser.error("Index preflight requires revision and minimum-free-bytes only")
+        try:
+            preflight_index_build(SOURCE, index, minimum_free_bytes=args.minimum_free_bytes)
+        except (OSError, ValueError, sqlite3.Error, RetrievalUnavailable):
+            parser.exit(1, "Staged index preflight failed; verify mount, permissions, source schema and space.\n")
+        print("PASS: staged index access and space preflight; no index built")
+        return
+    if args.minimum_free_bytes is not None:
+        parser.error("minimum-free-bytes requires index preflight")
+    if args.verify_index:
+        if args.check or args.sync or args.query or args.index_revision is None:
+            parser.error("Index verification requires only an explicit revision")
+        try:
+            print(verify_staged_index(SOURCE, index))
+        except (OSError, ValueError, sqlite3.Error, RetrievalUnavailable):
+            parser.exit(1, "Staged index verification failed; leave the prior index selected.\n")
+        return
     if args.check:
         with sqlite3.connect(":memory:") as db:
             db.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
         print("PASS: local FTS5 supported")
         return
     if args.sync:
-        print(sync(progress=True))
+        print(sync(index=index, progress=True))
     if args.query:
-        for r in retrieve(args.query):
+        for r in retrieve(args.query, index=index):
             print(f"{r['filename']} page {r['page']} sha256 {r['sha256'][:12]}")
 
 
