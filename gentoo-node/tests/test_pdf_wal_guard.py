@@ -20,6 +20,30 @@ class PersistentWalTests(unittest.TestCase):
     def sidecars(self):
         return [Path(str(self.path) + suffix) for suffix in ("-wal", "-shm")]
 
+    def test_mismatched_sqlite_refuses_before_opening_existing_database(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE TABLE original(n INTEGER)")
+        db.close()
+        original_bytes = self.path.read_bytes()
+        with patch("pdf_wal_guard.ctypes.CDLL") as load, \
+             patch("pdf_wal_guard.sqlite3.connect") as connect:
+            load.return_value.sqlite3_libversion.return_value = b"0.0.0"
+            with self.assertRaisesRegex(RuntimeError, "version does not match"):
+                open_persistent_wal(self.path)
+            connect.assert_not_called()
+            load.return_value.sqlite3_open_v2.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), original_bytes)
+        self.assertFalse(any(p.exists() for p in self.sidecars()))
+
+    def test_inaccessible_sqlite_refuses_before_creating_database(self):
+        with patch("pdf_wal_guard.ctypes.CDLL", return_value=object()), \
+             patch("pdf_wal_guard.sqlite3.connect") as connect:
+            with self.assertRaisesRegex(RuntimeError, "cannot access Python"):
+                open_persistent_wal(self.path)
+            connect.assert_not_called()
+        self.assertFalse(self.path.exists())
+        self.assertFalse(any(p.exists() for p in self.sidecars()))
+
     def test_reader_without_directory_write_after_writer_closes(self):
         db = open_persistent_wal(self.path)
         db.execute("CREATE TABLE documents(sha TEXT)")
