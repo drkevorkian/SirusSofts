@@ -1210,6 +1210,9 @@ def repair_false_no_access(answer, messages):
         r"|i (?:don't|do not|cannot|can't|lack|haven't got|have no) "
         r"(?:have )?(?:access|the (?:specific )?(?:manual|document))|"
         r"i (?:am not|was not) able to access|"
+        r"i (?:don't|do not) have (?:direct|any) access to (?:the |any |local |approved |specific |service )*manuals?\b|"
+        r"i (?:am|was) unable to access (?:the |any |local |approved |specific |service )*manuals?\b|"
+        r"i (?:lack|don't have|do not have) the ability to access (?:the |any |local |approved |specific |service )*manuals?\b|"
         r"i (?:can't|cannot) (?:access|view|read) (?:the|any) (?:service )?manual)",
         answer.lower())
     if not denial:
