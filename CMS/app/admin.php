@@ -252,6 +252,28 @@ function cms_admin_post(PDO $db,string $path): void {
     }
     throw new InvalidArgumentException('Unknown administrative operation.');
 }
+/** An explicitly configured private-controller link, never a CMS proxy. */
+function cms_private_controller_url(): ?string {
+    $url=getenv('SIRUS_CMS_PRIVATE_CONTROLLER_URL');
+    if(!is_string($url) || strlen($url)>2048
+        || !filter_var($url,FILTER_VALIDATE_URL)
+        || str_contains($url,chr(92)) || preg_match('/[\x00-\x20\x7f]/',$url)){
+        return null;
+    }
+    $parts=parse_url($url);
+    if(!is_array($parts) || ($parts['scheme']??'')!=='https'
+        || empty($parts['host'])
+        || isset($parts['user']) || isset($parts['pass'])
+        || isset($parts['query']) || isset($parts['fragment'])){
+        return null;
+    }
+    $host=strtolower($parts['host']);
+    if(in_array($host,['localhost','localhost.','[::1]'],true)
+        || str_starts_with($host,'127.')){
+        return null;
+    }
+    return $url;
+}
 function cms_admin_shell_start(PDO $db,string $title): void {
     cms_layout_start($db,$title,true);
     ?><section class="admin-header"><span class="eyebrow">SIRUSSOFTS CONTROL CENTER</span>
@@ -264,9 +286,11 @@ function cms_admin_shell_start(PDO $db,string $title): void {
            '/Gentoo/'=>'Gentoo Dashboard','/admin/ai'=>'AI Knowledge & Training',
            '/admin/github'=>'GitHub projects','/admin/users'=>'Users & source access',
            '/admin/source'=>'Source browser','/admin/settings'=>'Site settings','/admin/security'=>'Security',
-           '/admin/activity'=>'Activity log',
-           'http://127.0.0.1:18690/admin/sentinal'=>'Sentinal (local controller)'
+           '/admin/activity'=>'Activity log'
         ] as $url=>$label):?><a href="<?=$url?>"><?=cms_esc($label)?></a><?php endforeach;?>
+        <?php if(($controllerUrl=cms_private_controller_url())!==null):?>
+          <a href="<?=cms_esc($controllerUrl)?>">Sentinel (private controller)</a>
+        <?php endif;?>
         <form method="post" action="/admin/logout">
           <input type="hidden" name="csrf" value="<?=cms_esc(cms_csrf())?>">
           <input type="hidden" name="action" value="logout">

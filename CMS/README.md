@@ -426,3 +426,12 @@ The Continuous Research admin panel includes an optional private input SQLite fo
 ## Original-PDF procedure suggestions (source only, not deployed)
 
 The administrator-only /admin/ai panel provides opt-in procedure-heading discovery, original page/part/quote citations and operator accept/reject actions with confirmation and audit. Accepted suggestions enter a private UNVERIFIED recheck queue, not training or approved repair knowledge. CMS uses the existing signed local AI tunnel, admin login, CSRF and rate limiting, and does not read private Gentoo PDF files directly. The matching separately provisioned research-admin key and approved in-place upgrades are required on both servers. See docs/MANUAL_RELATIONSHIPS.md.
+
+### Optional private controller shortcut
+
+Set `SIRUS_CMS_PRIVATE_CONTROLLER_URL` in the CMS PHP runtime environment to
+the existing private controller's HTTPS URL. Leave it unset if there is no
+private address whose TLS certificate is trusted by local browsers. This
+adds only a link to the signed-in CMS admin sidebar; it creates no route,
+proxy, shared sign-in, or public listener. Keep access enforcement on the
+controller, and do not use the variable to publish a private route.
