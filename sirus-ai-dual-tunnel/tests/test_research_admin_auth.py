@@ -153,6 +153,31 @@ class ResearchBridgeTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=3)
 
+    def test_public_listener_denies_even_valid_bridge_proof(self):
+        from unittest.mock import patch
+        server=ThreadingHTTPServer(("127.0.0.1",0),ai.Handler)
+        server.engine=type("PrivateEngine",(),{"db":self.db})()
+        thread=Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        base=f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with patch.object(ai,"verify_research_admin",return_value=True) as verify_mock:
+                for route in ADMIN_ROUTES:
+                    read=not (route.endswith("/control") or route.endswith("/history"))
+                    body=b"" if read else self.raw
+                    headers=self.headers(path=route,body=body)
+                    headers["Content-Type"]="application/json"
+                    req=urllib.request.Request(base+route,method="GET" if read else "POST",
+                        data=None if read else body,headers=headers)
+                    with self.assertRaises(urllib.error.HTTPError) as exc:
+                        urllib.request.urlopen(req,timeout=3)
+                    self.assertEqual(exc.exception.code,403)
+                verify_mock.assert_not_called()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
     def test_source_history_signature_binds_original_body_and_route(self):
         path="/api/in/research/continuous/history"
         request=b'{"source_id":"pdf:' + b"a"*64 + b'","offset":0,"local_only":true}'

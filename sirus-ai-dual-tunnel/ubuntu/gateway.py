@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import threading
 import time
 from urllib.parse import urlsplit, parse_qs
 
@@ -20,6 +21,42 @@ ID = re.compile(r'^[0-9a-f]{32}$')
 # Bounded chunks allow a large answer to span many durable events.
 # SQLite signed 64-bit sequence is the transport bound, not the model output cap.
 MAX_EVENT_SEQ = (1 << 63) - 1
+MAX_CONNECTIONS = 64
+MAX_EVENT_STREAMS = 16
+EVENT_BATCH_SIZE = 32
+SOCKET_IDLE_SECONDS = 15
+EVENT_STREAM_SECONDS = 55
+
+
+class GatewayServer(http.server.ThreadingHTTPServer):
+    """Bound accepted handlers before creating threads."""
+    daemon_threads = True
+    request_queue_size = MAX_CONNECTIONS
+
+    def __init__(self, address, handler, *, max_connections=MAX_CONNECTIONS,
+                 max_event_streams=MAX_EVENT_STREAMS, bind_and_activate=True):
+        if not 1 <= max_event_streams < max_connections:
+            raise ValueError('Event stream cap must leave capacity for short requests')
+        self.connection_slots = threading.BoundedSemaphore(max_connections)
+        self.event_slots = threading.BoundedSemaphore(max_event_streams)
+        super().__init__(address, handler, bind_and_activate)
+
+    def process_request(self, request, client_address):
+        if not self.connection_slots.acquire(blocking=False):
+            # Do not block the accepting thread by writing a response.
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.connection_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connection_slots.release()
 
 
 @contextmanager
@@ -46,6 +83,7 @@ def init_db(path):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = 'SirusAI-Output/1.0'
+    timeout = SOCKET_IDLE_SECONDS
 
     def log_message(self, fmt, *args):
         pass
@@ -98,7 +136,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     seq >= 3 and kind not in ('chunk', 'completed', 'error')):
                 raise ValueError('Invalid event sequence')
             # Limit each authenticated packet, not the complete response.
-            if not isinstance(content, str) or len(content) > 16000 or worker not in ('','cpu','nvidia','amd'):
+            if not isinstance(content, str) or len(content) > 16000 or worker not in ('','cpu','nvidia','amd','amd2'):
                 raise ValueError('Invalid event content')
             with connect(self.server.db) as db:
                 db.execute('INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?)',
@@ -148,7 +186,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.json(400, {'error': 'Invalid event cursor'})
             if not 0 <= after <= MAX_EVENT_SEQ:
                 return self.json(400, {'error': 'Invalid event cursor'})
-            return self.events(job, after)
+            if not self.server.event_slots.acquire(blocking=False):
+                return self.json(503, {'error': 'Event stream capacity reached'})
+            try:
+                return self.events(job, after)
+            finally:
+                self.server.event_slots.release()
         names = {'/': ('index.html', 'text/html; charset=utf-8'),
                  '/manual.html': ('manual.html', 'text/html; charset=utf-8'),
                  '/assets/manual.js': ('manual.js', 'application/javascript; charset=utf-8'),
@@ -168,20 +211,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def events(self, job, after):
-        self.headers_out(200, 'text/event-stream; charset=utf-8')
-        self.send_header('X-Accel-Buffering', 'no')
-        self.send_header('Connection', 'keep-alive')
-        self.end_headers()
-        self.wfile.write(b'retry: 1500\n\n')
-        self.wfile.flush()
-        start = time.monotonic()
+        deadline = time.monotonic() + EVENT_STREAM_SECONDS
         next_heartbeat = 0
         try:
-            while time.monotonic() - start < 55:
+            self.headers_out(200, 'text/event-stream; charset=utf-8')
+            self.send_header('X-Accel-Buffering', 'no')
+            # SSE bodies have no Content-Length; EOF marks the reconnect boundary.
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.wfile.write(b'retry: 1500\n\n')
+            self.wfile.flush()
+            while time.monotonic() < deadline:
                 with connect(self.server.db) as db:
-                    rows = db.execute('SELECT seq,kind,content,worker FROM events WHERE job_id=? AND seq>? ORDER BY seq',
-                                      (job, after)).fetchall()
+                    rows = db.execute('SELECT seq,kind,content,worker FROM events '
+                                      'WHERE job_id=? AND seq>? ORDER BY seq LIMIT ?',
+                                      (job, after, EVENT_BATCH_SIZE)).fetchall()
                 for seq, kind, content, worker in rows:
+                    if time.monotonic() >= deadline:
+                        return
                     event = {'job_id': job, 'seq': seq, 'type': kind, 'content': content, 'worker': worker}
                     payload = 'id: %d\nevent: update\ndata: %s\n\n' % (seq, json.dumps(event, ensure_ascii=True))
                     self.wfile.write(payload.encode())
@@ -189,6 +236,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     after = seq
                     if kind in ('completed', 'error'):
                         return
+                # Already-persisted events can drain without per-batch delay.
+                if len(rows) == EVENT_BATCH_SIZE:
+                    continue
                 if time.monotonic() >= next_heartbeat:
                     self.wfile.write(b': heartbeat\n\n')
                     self.wfile.flush()
@@ -208,8 +258,7 @@ def main():
     if len(secret) < 32:
         raise SystemExit('Shared output secret missing')
     init_db(args.db)
-    srv = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
-    srv.daemon_threads = True
+    srv = GatewayServer(('127.0.0.1', args.port), Handler)
     srv.db = args.db
     srv.secret = secret
     print('Sirus AI OUTPUT listening on 127.0.0.1:%s' % args.port, flush=True)

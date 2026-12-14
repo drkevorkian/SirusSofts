@@ -30,7 +30,7 @@ FILES = ("mechanics-train-candidates.jsonl", "mechanics-eval-candidates.jsonl",
 
 @contextmanager
 def readonly_database(filename):
-    """Read live WAL snapshots correctly; never write to either source database."""
+    """Read one SQLite snapshot per connection; never write to either database."""
     path = Path(filename)
     if not path.is_absolute() or path.is_symlink() or not path.is_file():
         raise ValueError("Database must be an absolute regular non-symlink file")
@@ -40,6 +40,10 @@ def readonly_database(filename):
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA busy_timeout=15000")
+        # The first query pins this database snapshot for the whole preview.
+        # The two databases still have separate snapshots; callers must keep
+        # checking revision and original bytes before using any candidate.
+        db.execute("BEGIN")
         yield db
     finally:
         db.close()

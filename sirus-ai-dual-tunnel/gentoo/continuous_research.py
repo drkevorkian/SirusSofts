@@ -389,6 +389,19 @@ class ContinuousResearch:
         db.execute("INSERT INTO cr_events(happened,kind,subject,detail) VALUES(?,?,?,?)",
                    (time.time(), kind, subject, str(detail)[:160]))
 
+    @staticmethod
+    def _current_pdf_sections_match(db, source_id, sections):
+        # Compare the materialized ledger with fresh digests, not a digest
+        # alone: an incomplete or inconsistent derived index must be repaired.
+        expected = {row[:2]: row[2:7] + (row[8],) for row in sections}
+        current = db.execute("""SELECT slot,revision,source_id,page,part,
+            byte_offset,chars,source_revision FROM cr_sections
+            WHERE source_id=? AND current=1""", (source_id,))
+        for row in current:
+            if expected.pop(tuple(row[:2]), None) != tuple(row[2:]):
+                return False
+        return not expected
+
     def inventory(self):
         """Full source snapshot, including failed PDFs and zero-text pages.
 
@@ -428,40 +441,57 @@ class ContinuousResearch:
                     source_hash.hexdigest()))))
                 missing = max(0, int(pages) - len(extracted_pages))
                 eligible = int(status in ("ready", "approved") and bool(section_rows))
+                metadata = (filename, sha, revision, status, int(reviewed), pages,
+                            len(section_rows), missing, eligible)
+                sections = [(row[0], digest(revision + ':' + row[1])) + row[2:8] +
+                            (revision, stamp) for row in section_rows]
                 with connect(self.db_path) as db:
                     db.execute("BEGIN IMMEDIATE")
-                    prior = db.execute("SELECT revision,eligible,present FROM cr_sources WHERE id=?",
-                                       (source_id,)).fetchone()
-                    db.execute("""INSERT INTO cr_sources(id,kind,title,content_sha,
-                        revision,extraction_status,reviewed,pages,extracted_parts,
-                        missing_pages,eligible,seen,updated)
-                        VALUES(?,'pdf',?,?,?,?,?,?,?,?,?,?,?)
-                        ON CONFLICT(id) DO UPDATE SET
-                        title=excluded.title,content_sha=excluded.content_sha,
-                        revision=excluded.revision,
-                        extraction_status=excluded.extraction_status,
-                        reviewed=excluded.reviewed,pages=excluded.pages,
-                        extracted_parts=excluded.extracted_parts,
-                        missing_pages=excluded.missing_pages,eligible=excluded.eligible,
-                        present=1,seen=excluded.seen,updated=excluded.updated""",
-                        (source_id, filename, sha, revision, status, int(reviewed),
-                         pages, len(section_rows), missing, eligible, stamp, time.time()))
-                    db.execute("UPDATE cr_sections SET current=0 WHERE source_id=?", (source_id,))
-                    db.executemany("""INSERT INTO cr_sections(slot,revision,source_id,
-                        page,part,byte_offset,chars,current,source_revision,seen)
-                        VALUES(?,?,?,?,?,?,?,?,?,?)
-                        ON CONFLICT(slot,revision) DO UPDATE SET current=1,
-                        source_revision=excluded.source_revision,seen=excluded.seen""",
-                        [(r[0],digest(revision + ':' + r[1])) + tuple(r[2:8]) +
-                         (revision,stamp) for r in section_rows])
+                    prior = db.execute("""SELECT title,content_sha,revision,
+                        extraction_status,reviewed,pages,extracted_parts,missing_pages,
+                        eligible,present FROM cr_sources WHERE id=?""", (source_id,)).fetchone()
+                    same_revision = (prior is not None and prior["present"]
+                                     and prior["revision"] == revision)
+                    same_metadata = same_revision and tuple(prior)[:-1] == metadata
+                    same_sections = (same_revision and
+                                     self._current_pdf_sections_match(db, source_id, sections))
+                    if same_metadata:
+                        # Keep the existing scan-generation marker for safe
+                        # absence handling, without rewriting committed metadata.
+                        db.execute("UPDATE cr_sources SET seen=? WHERE id=?", (stamp, source_id))
+                    else:
+                        db.execute("""INSERT INTO cr_sources(id,kind,title,content_sha,
+                            revision,extraction_status,reviewed,pages,extracted_parts,
+                            missing_pages,eligible,seen,updated)
+                            VALUES(?,'pdf',?,?,?,?,?,?,?,?,?,?,?)
+                            ON CONFLICT(id) DO UPDATE SET
+                            title=excluded.title,content_sha=excluded.content_sha,
+                            revision=excluded.revision,
+                            extraction_status=excluded.extraction_status,
+                            reviewed=excluded.reviewed,pages=excluded.pages,
+                            extracted_parts=excluded.extracted_parts,
+                            missing_pages=excluded.missing_pages,eligible=excluded.eligible,
+                            present=1,seen=excluded.seen,updated=excluded.updated""",
+                            (source_id, *metadata, stamp, time.time()))
+                    if not same_sections:
+                        db.execute("UPDATE cr_sections SET current=0 WHERE source_id=? AND current=1",
+                                   (source_id,))
+                        db.executemany("""INSERT INTO cr_sections(slot,revision,source_id,
+                            page,part,byte_offset,chars,current,source_revision,seen)
+                            VALUES(?,?,?,?,?,?,?,?,?,?)
+                            ON CONFLICT(slot,revision) DO UPDATE SET
+                            source_id=excluded.source_id,page=excluded.page,part=excluded.part,
+                            byte_offset=excluded.byte_offset,chars=excluded.chars,current=1,
+                            source_revision=excluded.source_revision,seen=excluded.seen""",
+                            sections)
                     if prior is None:
                         self._event(db, "added", source_id)
-                    elif prior["revision"] != revision or not prior["present"]:
+                    elif not same_revision:
                         self._event(db, "changed", source_id)
                     if prior and not prior["eligible"] and eligible:
                         self._event(db, "eligible", source_id)
                     counts["sources"] += 1
-                    counts["sections"] += len(section_rows)
+                    counts["sections"] += len(sections)
                     counts["unextracted_pages"] += missing
             # Snapshot existing one-off text/HTTPS research results only.
             # Never re-fetch a URL or publish a pasted source.
@@ -509,9 +539,9 @@ class ContinuousResearch:
                 for row in gone:
                     self._event(db, "removed", row["id"])
                 db.execute("""UPDATE cr_sources SET present=0,eligible=0,
-                    extraction_status='removed',updated=? WHERE kind='pdf' AND seen<>?""",
+                    extraction_status='removed',updated=? WHERE kind='pdf' AND present=1 AND seen<>?""",
                            (time.time(), stamp))
-                db.execute("""UPDATE cr_sections SET current=0 WHERE source_id IN
+                db.execute("""UPDATE cr_sections SET current=0 WHERE current=1 AND source_id IN
                     (SELECT id FROM cr_sources WHERE present=0)""")
                 self._supersede(db)
         return counts
