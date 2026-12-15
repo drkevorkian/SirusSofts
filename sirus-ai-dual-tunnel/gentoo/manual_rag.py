@@ -211,6 +211,8 @@ def _activate_staged_index_locked(path: Path, revision: str, *,
         if current == revision:
             replace_index_selection(path, expected=revision, replacement=prior,
                                     trusted_uid=trusted_uid)
+        if read_index_selection(path, trusted_uid=trusted_uid) != prior:
+            raise RetrievalUnavailable("Index selection drifted; manual recovery required")
         if not start_router() or not healthy():
             raise RetrievalUnavailable("Prior selection restored; router recovery unverified")
         raise RetrievalUnavailable("Candidate activation failed; prior router recovered")

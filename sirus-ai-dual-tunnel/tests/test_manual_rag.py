@@ -374,6 +374,39 @@ class ManualRagTests(unittest.TestCase):
         self.assertEqual(rag.read_index_selection(marker, trusted_uid=trust), revision)
 
     @unittest.skipUnless(hasattr(os, "geteuid"), "POSIX ownership required")
+    def test_selection_drift_during_code_restore_keeps_router_stopped(self):
+        config = self.disk / "config"
+        config.mkdir(mode=0o711)
+        marker = config / "manual-index-revision"
+        trust = os.geteuid()
+        revision, foreign = "b"*40, "c"*40
+        running = True
+        starts = []
+        def stop():
+            nonlocal running
+            running = False
+            return True
+        def start():
+            nonlocal running
+            starts.append(rag.read_index_selection(marker, trusted_uid=trust))
+            running = True
+            return True
+        def install():
+            raise OSError("synthetic interrupted copy before marker replacement")
+        def restore():
+            self.assertFalse(running)
+            # Simulate another writer not using the activation transaction lock.
+            rag.replace_index_selection(marker, expected=None, replacement=foreign,
+                                        trusted_uid=trust)
+        with self.assertRaisesRegex(rag.RetrievalUnavailable, "manual recovery required"):
+            rag.activate_staged_index(marker, revision, verify=lambda: None,
+                stop_router=stop, start_router=start, healthy=lambda: running,
+                install_code=install, restore_code=restore, trusted_uid=trust)
+        self.assertFalse(running)
+        self.assertEqual(starts, [])
+        self.assertEqual(rag.read_index_selection(marker, trusted_uid=trust), foreign)
+
+    @unittest.skipUnless(hasattr(os, "geteuid"), "POSIX ownership required")
     def test_activation_lock_refuses_overlap_before_service_operations(self):
         config = self.disk / "config"
         config.mkdir(mode=0o711)
