@@ -27,6 +27,12 @@ class AsyncManualQueueTests(unittest.TestCase):
         self.engine.gpu_percent = 90
         self.engine.knowledge = None
         self.engine.stop = threading.Event()
+        meta = mock.patch.object(ai, "worker_context_size", return_value=2048)
+        count = mock.patch.object(ai, "worker_prompt_tokens", return_value=128)
+        meta.start()
+        count.start()
+        self.addCleanup(meta.stop)
+        self.addCleanup(count.stop)
         self.httpd = ai.http.server.ThreadingHTTPServer(("127.0.0.1", 0), ai.Handler)
         self.httpd.engine = self.engine
         thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)

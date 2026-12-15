@@ -335,6 +335,84 @@ def model_token_metrics(response):
             "generation_tps":rate}
 
 
+def worker_json(url, suffix, data=None):
+    """Read local model metadata or tokenize; never generate or use a remote service."""
+    assert_local_worker_url(url)
+    body = None if data is None else json.dumps(data).encode()
+    try:
+        with local_open(url + suffix, data=body, timeout=10) as response:
+            raw = response.read(4 * 1024 * 1024 + 1)
+        if len(raw) > 4 * 1024 * 1024:
+            raise ValueError("oversized response")
+        obj = json.loads(raw)
+        if not isinstance(obj, dict):
+            raise ValueError("invalid response")
+        return obj
+    except (OSError, TimeoutError, ValueError, urllib.error.URLError) as exc:
+        raise RuntimeError("Local worker context measurement unavailable") from exc
+
+
+def worker_context_size(url):
+    props = worker_json(url, '/props')
+    settings = props.get('default_generation_settings')
+    size = settings.get('n_ctx') if isinstance(settings, dict) else None
+    if type(size) is not int or not 128 <= size <= 1048576:
+        raise RuntimeError("Local worker did not report a valid context size")
+    return size
+
+
+def worker_prompt_tokens(url, messages):
+    rendered = worker_json(url, '/apply-template', {'messages': messages}).get('prompt')
+    if not isinstance(rendered, str):
+        raise RuntimeError("Local worker did not return its chat template")
+    tokens = worker_json(url, '/tokenize', {
+        'content': rendered, 'add_special': True, 'parse_special': True,
+    }).get('tokens')
+    if not isinstance(tokens, list) or not tokens or any(type(t) is not int for t in tokens):
+        raise RuntimeError("Local worker did not return valid prompt tokens")
+    return len(tokens)
+
+
+def fit_interactive_prompt(url, raw_messages, build, max_tokens=None, *, use_manuals=False):
+    """Fit complete turns and retrieved evidence into the worker's actual capacity."""
+    capacity = worker_context_size(url)
+    requested = 8192 if max_tokens is None else max_tokens
+    # Keep a small margin for generation-specific template/BOS differences.
+    margin = 32
+    reserve = min(requested, 256)
+    history = list(raw_messages)
+    prompt = build(history, None)
+    def manual_reference_present(messages):
+        return any(m.get('role') == 'system' and
+                   m.get('content', '').startswith('LOCAL MANUAL RETRIEVAL:') and
+                   '\n[M1] ' in m['content'] for m in messages)
+    initially_grounded = use_manuals and manual_reference_present(prompt)
+    # The generated system contexts precede the raw conversation. Preserve
+    # them verbatim while discarding only whole oldest conversation turns.
+    prefix = prompt[:-len(history)]
+    while True:
+        remaining = capacity - worker_prompt_tokens(url, prompt) - margin
+        if remaining >= reserve:
+            return prompt, min(requested, remaining)
+        if len(history) <= 1:
+            break
+        history = history[1:]
+        while len(history) > 1 and history[0].get('role') != 'user':
+            history = history[1:]
+        prompt = prefix + history
+    # Retain evidence by rebuilding it at smaller bounded budgets, rather than
+    # slicing its source headings or presenting references the model never saw.
+    if use_manuals:
+        for budget in (4800, 3600, 2600, 1800, 1300, 1000):
+            candidate = build(history, budget)
+            if initially_grounded and not manual_reference_present(candidate):
+                continue
+            remaining = capacity - worker_prompt_tokens(url, candidate) - margin
+            if remaining >= reserve:
+                return candidate, min(requested, remaining)
+    raise RuntimeError("Question and approved context exceed the local model window; shorten the question or start a new conversation")
+
+
 def chat(url, messages, timeout=None, model_id=DEFAULT_MODEL, max_tokens=None,
          *, include_metrics=False):
     # Context capacity is chosen by the model server, not fixed to 768 tokens here.
@@ -712,22 +790,27 @@ class Engine:
             con.execute('COMMIT')
         worker = ''
         try:
-            prompt_messages=json.loads(raw_messages)
-            # PDF lookup may require seconds of FTS and disk I/O. Never block
-            # the Ubuntu HTTP submission waiting for this approved-source work.
-            if use_manuals:
-                try:
-                    prompt_messages=augment_manuals(prompt_messages,manual_query)
-                except (RetrievalUnavailable,sqlite3.Error,OSError) as exc:
-                    raise RuntimeError('Approved local manual retrieval unavailable') from exc
-            if self.knowledge and not skip_knowledge:
-                prompt_messages=self.knowledge.augment_messages(prompt_messages,profile)
+            original_messages=json.loads(raw_messages)
+            def build_prompt(messages, manual_budget):
+                # FTS and template measurement stay in the background job.
+                if use_manuals:
+                    try:
+                        if manual_budget is None:
+                            messages=augment_manuals(messages,manual_query)
+                        else:
+                            messages=augment_manuals(messages,manual_query,max_context=manual_budget)
+                    except (RetrievalUnavailable,sqlite3.Error,OSError) as exc:
+                        raise RuntimeError('Approved local manual retrieval unavailable') from exc
+                if self.knowledge and not skip_knowledge:
+                    messages=self.knowledge.augment_messages(messages,profile)
+                return messages
             worker, url = choose_worker(job_id, target, self.gpu_percent, model_id=model_id,preferred_gpu='amd')
             with db_connect(self.db) as con:
                 con.execute('UPDATE jobs SET worker=? WHERE id=?', (worker, job_id))
                 add_event(con, job_id, 2, 'started', '', worker)
             try:
-                answer = chat(url,prompt_messages,model_id=model_id,max_tokens=max_tokens)
+                prompt_messages, token_cap = fit_interactive_prompt(url,original_messages,build_prompt,max_tokens,use_manuals=use_manuals)
+                answer = chat(url,prompt_messages,model_id=model_id,max_tokens=token_cap)
             except (TimeoutError, OSError, urllib.error.URLError, ValueError, KeyError) as exc:
                 if (target != 'auto' or worker == 'cpu' or not worker_healthy(CPU)
                         or model_id not in local_model_ids(CPU)):
@@ -736,7 +819,8 @@ class Engine:
                 worker = 'cpu'
                 with db_connect(self.db) as con:
                     con.execute('UPDATE jobs SET worker=? WHERE id=?', (worker, job_id))
-                answer = chat(CPU,prompt_messages,model_id=model_id,max_tokens=max_tokens)
+                prompt_messages, token_cap = fit_interactive_prompt(CPU,original_messages,build_prompt,max_tokens,use_manuals=use_manuals)
+                answer = chat(CPU,prompt_messages,model_id=model_id,max_tokens=token_cap)
             # The retrieved source list is independently verified. A weak local
             # model must not falsely deny all manual access when those excerpts
             # were included. Do not manufacture missing repair steps.

@@ -792,7 +792,9 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
         return results
 
 
-def augment(messages, question, source: Path = SOURCE, index: Path = INDEX):
+def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, max_context=MAX_CONTEXT):
+    if type(max_context) is not int or not 1000 <= max_context <= MAX_CONTEXT:
+        raise ValueError("Invalid approved manual context budget")
     if not isinstance(question,str) or len(question)>16000:
         raise ValueError("Invalid manual search query")
     if not messages or messages[-1].get("role")!="user":
@@ -831,7 +833,7 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX):
     for i, ref in enumerate(refs, 1):
         title = str(ref["filename"]).replace("\n"," ").replace("\r"," ")[:140]
         heading = f"\n[M{i}] {title} | PDF page {ref['page']} | SHA256 {ref['sha256']}\n"
-        free = MAX_CONTEXT-len(context)-len(heading)-35
+        free = max_context-len(context)-len(heading)-len("[BEGIN MANUAL DATA]\n\n[END MANUAL DATA]\n")-2
         if free<=0:
             break
         if ref.get("reference_only"):
@@ -876,7 +878,10 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX):
                        "does not confirm the requested Summit 850 engine. "
                        "Verify vehicle coverage before using its procedures.\n"
                        + passage)
-        context += heading+"[BEGIN MANUAL DATA]\n"+passage+"\n[END MANUAL DATA]\n"
+        block = heading+"[BEGIN MANUAL DATA]\n"+passage+"\n[END MANUAL DATA]\n"
+        if len(context)+len(block)>max_context:
+            break
+        context += block
     return [{"role":"system","content":context}, *messages]
 
 
