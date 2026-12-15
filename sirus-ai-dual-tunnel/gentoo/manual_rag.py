@@ -264,27 +264,30 @@ def verify_staged_index(source: Path, index: Path) -> dict[str, int]:
               WHERE d.sha256 IS NULL OR f.rowid IS NULL LIMIT 1
               """).fetchone() is not None:
             raise RetrievalUnavailable("Staged index mapping incomplete")
-        # A self-consistent derived DB may still be missing approved chunks or
-        # link them to the wrong pages. Compare the source and candidate keys
-        # in sorted order, applying the same blank-text filter as sync().
-        source_keys = (
-            (row["sha256"], row["page"], row["part"])
+        # A self-consistent derived DB may still omit approved chunks, link
+        # them to the wrong pages, or contain substituted stored FTS text.
+        # Compare source and candidate rows using the exact sync transforms:
+        # omit blank text, truncate the filename, preserve all body whitespace.
+        source_rows = (
+            (row["sha256"], row["page"], row["part"], row["filename"][:180], row["text"])
             for row in src.execute("""
-                SELECT e.sha256,e.page,e.part,e.text
+                SELECT e.sha256,e.page,e.part,d.filename,e.text
                 FROM excerpts e JOIN documents d ON d.sha256=e.sha256
                 WHERE d.status='approved' AND d.reviewed=1 AND d.excerpts>0
                 ORDER BY e.sha256,e.page,e.part
                 """)
             if row["text"].strip()
         )
-        staged_keys = (
+        staged_rows = (
             tuple(row) for row in dst.execute("""
-                SELECT sha256,page,part FROM indexed_parts ORDER BY sha256,page,part
+                SELECT p.sha256,p.page,p.part,f.filename,f.body
+                FROM indexed_parts p JOIN manual_fts f ON p.rowid=f.rowid
+                ORDER BY p.sha256,p.page,p.part
                 """)
         )
-        if any(source_key != staged_key
-               for source_key, staged_key in zip_longest(source_keys, staged_keys)):
-            raise RetrievalUnavailable("Staged index excerpt coverage differs from approved source")
+        if any(source_row != staged_row
+               for source_row, staged_row in zip_longest(source_rows, staged_rows)):
+            raise RetrievalUnavailable("Staged index excerpt coverage or content differs from approved source")
         return {"approved_documents": len(approved), "indexed_parts": parts}
 
 

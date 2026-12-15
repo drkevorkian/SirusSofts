@@ -133,6 +133,26 @@ class ManualRagTests(unittest.TestCase):
         with self.assertRaisesRegex(rag.RetrievalUnavailable, "excerpt coverage"):
             rag.verify_staged_index(self.source, self.index)
 
+    def test_verify_staged_index_rejects_substituted_fts_body(self):
+        self.add("a"*64, "Fixture.pdf", "approved", 1, "Original fixture.  ")
+        rag.sync(self.source, self.index)
+        self.assertEqual(rag.verify_staged_index(self.source, self.index),
+                         {"approved_documents": 1, "indexed_parts": 1})
+        with sqlite3.connect(self.index) as con:
+            con.execute("UPDATE manual_fts SET body=?", ("Different fixture.",))
+        with self.assertRaisesRegex(rag.RetrievalUnavailable, "excerpt coverage"):
+            rag.verify_staged_index(self.source, self.index)
+
+    def test_verify_staged_index_rejects_substituted_fts_filename(self):
+        self.add("a"*64, "Synthetic "+("é"*190)+".pdf", "approved", 1, "Fixture.")
+        rag.sync(self.source, self.index)
+        self.assertEqual(rag.verify_staged_index(self.source, self.index),
+                         {"approved_documents": 1, "indexed_parts": 1})
+        with sqlite3.connect(self.index) as con:
+            con.execute("UPDATE manual_fts SET filename=?", ("Other fixture.pdf",))
+        with self.assertRaisesRegex(rag.RetrievalUnavailable, "excerpt coverage"):
+            rag.verify_staged_index(self.source, self.index)
+
     def test_verify_staged_index_matches_sync_eligibility(self):
         self.add("a"*64, "Approved Fixture.pdf", "approved", 1, "Fixture text.", page=5)
         self.add("b"*64, "Pending Fixture.pdf", "ready", 0, "Unapproved fixture.")
