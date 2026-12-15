@@ -113,6 +113,40 @@ class ManualRagTests(unittest.TestCase):
             rag.verify_staged_index(self.source, selected)
         self.assertFalse(self.index.exists())
 
+    def test_verify_staged_index_rejects_missing_approved_excerpt(self):
+        self.add("a"*64, "First Fixture.pdf", "approved", 1, "First fixture.")
+        self.add("b"*64, "Second Fixture.pdf", "approved", 1, "Second fixture.")
+        rag.sync(self.source, self.index)
+        with sqlite3.connect(self.index) as con:
+            rowid = con.execute("SELECT rowid FROM indexed_parts WHERE sha256=?",
+                                ("b"*64,)).fetchone()[0]
+            con.execute("DELETE FROM manual_fts WHERE rowid=?", (rowid,))
+            con.execute("DELETE FROM indexed_parts WHERE rowid=?", (rowid,))
+        with self.assertRaisesRegex(rag.RetrievalUnavailable, "excerpt coverage"):
+            rag.verify_staged_index(self.source, self.index)
+
+    def test_verify_staged_index_rejects_wrong_source_page_with_equal_counts(self):
+        self.add("a"*64, "Fixture.pdf", "approved", 1, "Synthetic fixture.", page=5)
+        rag.sync(self.source, self.index)
+        with sqlite3.connect(self.index) as con:
+            con.execute("UPDATE indexed_parts SET page=6")
+        with self.assertRaisesRegex(rag.RetrievalUnavailable, "excerpt coverage"):
+            rag.verify_staged_index(self.source, self.index)
+
+    def test_verify_staged_index_matches_sync_eligibility(self):
+        self.add("a"*64, "Approved Fixture.pdf", "approved", 1, "Fixture text.", page=5)
+        self.add("b"*64, "Pending Fixture.pdf", "ready", 0, "Unapproved fixture.")
+        src = ingest.connect(self.disk)
+        try:
+            src.execute("UPDATE documents SET excerpts=2 WHERE sha256=?", ("a"*64,))
+            src.execute("INSERT INTO excerpts VALUES (?,?,?,?)",
+                        ("a"*64, 6, 1, " \u2003\t"))
+        finally:
+            src.close()
+        rag.sync(self.source, self.index)
+        self.assertEqual(rag.verify_staged_index(self.source, self.index),
+                         {"approved_documents": 1, "indexed_parts": 1})
+
     @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0,
                          "requires unprivileged POSIX test process")
     def test_stage_new_revision_never_overwrites_prior_or_existing_candidate(self):

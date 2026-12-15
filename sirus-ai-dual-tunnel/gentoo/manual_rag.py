@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 from contextlib import closing, contextmanager
+from itertools import zip_longest
 from pathlib import Path
 import os
 import re
@@ -263,6 +264,27 @@ def verify_staged_index(source: Path, index: Path) -> dict[str, int]:
               WHERE d.sha256 IS NULL OR f.rowid IS NULL LIMIT 1
               """).fetchone() is not None:
             raise RetrievalUnavailable("Staged index mapping incomplete")
+        # A self-consistent derived DB may still be missing approved chunks or
+        # link them to the wrong pages. Compare the source and candidate keys
+        # in sorted order, applying the same blank-text filter as sync().
+        source_keys = (
+            (row["sha256"], row["page"], row["part"])
+            for row in src.execute("""
+                SELECT e.sha256,e.page,e.part,e.text
+                FROM excerpts e JOIN documents d ON d.sha256=e.sha256
+                WHERE d.status='approved' AND d.reviewed=1 AND d.excerpts>0
+                ORDER BY e.sha256,e.page,e.part
+                """)
+            if row["text"].strip()
+        )
+        staged_keys = (
+            tuple(row) for row in dst.execute("""
+                SELECT sha256,page,part FROM indexed_parts ORDER BY sha256,page,part
+                """)
+        )
+        if any(source_key != staged_key
+               for source_key, staged_key in zip_longest(source_keys, staged_keys)):
+            raise RetrievalUnavailable("Staged index excerpt coverage differs from approved source")
         return {"approved_documents": len(approved), "indexed_parts": parts}
 
 
