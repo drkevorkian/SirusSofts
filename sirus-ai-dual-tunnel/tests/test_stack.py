@@ -28,8 +28,9 @@ tunnel = load_module('tunnel', ROOT/'gentoo/tunnel.py')
 class MockModel(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_): pass
     def do_GET(self):
-        if self.path == '/v1/models':
-            raw=b'{"data":[{"id":"sirussofts-coder"}]}'
+        if self.path in ('/v1/models', '/props'):
+            raw=(b'{"data":[{"id":"sirussofts-coder"}]}' if self.path == '/v1/models'
+                 else b'{"default_generation_settings":{"n_ctx":512}}')
             self.send_response(200)
             self.send_header('Content-Type','application/json')
             self.send_header('Content-Length',str(len(raw)))
@@ -41,10 +42,19 @@ class MockModel(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers['Content-Length'])
         data = json.loads(self.rfile.read(n))
-        if self.path != '/v1/chat/completions':
+        if self.path == '/apply-template':
+            response = {'prompt':' '.join(m['content'] for m in data['messages'])}
+        elif self.path == '/tokenize':
+            response = {'tokens':list(range(len(data['content'].split())))}
+        elif self.path == '/v1/chat/completions':
+            prompt_count = sum(len(m['content'].split()) for m in data['messages'])
+            if data.get('max_tokens', 0) + prompt_count > 512:
+                self.send_error(400); return
+            msg = data['messages'][-1]['content']
+            response = {'choices':[{'message':{'content':'TEST ANSWER: '+msg}}]}
+        else:
             self.send_error(404); return
-        msg = data['messages'][-1]['content']
-        encoded = json.dumps({'choices':[{'message':{'content':'TEST ANSWER: '+msg}}]}).encode()
+        encoded = json.dumps(response).encode()
         self.send_response(200)
         self.send_header('Content-Type','application/json')
         self.send_header('Content-Length',str(len(encoded)))
@@ -260,7 +270,7 @@ class TestSirusAI(unittest.TestCase):
                         time.sleep(0.1)
                     self.assertEqual(n,3,'Output stream should receive all queued events after reconnect')
                     with out.connect(dbout) as con:
-                        rows=con.execute('SELECT seq,kind,content FROM events WHERE job_id=? ORDER BY seq',(job_id,)).fetchall()
+                        rows=con.execute('SELECT seq,kind,content,worker FROM events WHERE job_id=? ORDER BY seq',(job_id,)).fetchall()
                     self.assertEqual([r[1] for r in rows],['queued','started','completed'])
                     self.assertEqual(rows[-1][2], 'TEST ANSWER: Hello dual tunnel')
                     _,health=request('http://127.0.0.1:%d/api/out/health'%out_server.server_port)
@@ -301,7 +311,7 @@ class TestSirusAI(unittest.TestCase):
             job_id = 'd' * 32
             content = 'Large response: ' + ('AI-' * 17000)
             with ai.db_connect(input_db) as con:
-                ai.add_completed_events(con, job_id, content, 'amd')
+                ai.add_completed_events(con, job_id, content, 'amd2')
                 rows = con.execute('SELECT seq,type,content,worker FROM outbox ORDER BY seq').fetchall()
             self.assertGreater(len(rows), 3)
             self.assertTrue(all(len(row[2]) <= ai.OUTPUT_CHUNK_CHARS for row in rows))
@@ -320,11 +330,12 @@ class TestSirusAI(unittest.TestCase):
                     self.assertEqual(status, 200)
                 with out.connect(output_db) as con:
                     received = con.execute(
-                        'SELECT seq,kind,content FROM events WHERE job_id=? ORDER BY seq',
+                        'SELECT seq,kind,content,worker FROM events WHERE job_id=? ORDER BY seq',
                         (job_id,)).fetchall()
                 self.assertEqual(len(received), len(rows))
                 self.assertEqual(''.join(row[2] for row in received if row[1] == 'chunk'), content)
                 self.assertEqual(received[-1][1], 'completed')
+                self.assertTrue(all(row[3] == 'amd2' for row in received))
             finally:
                 gateway.shutdown()
                 gateway.server_close()

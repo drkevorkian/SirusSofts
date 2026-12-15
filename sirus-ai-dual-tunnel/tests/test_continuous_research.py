@@ -139,6 +139,26 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertTrue(self.research.finish(lease,"draft",lease["target"]))
         self.assertIsNotNone(claim("amd"))
 
+    def test_pending_chat_priority_and_independent_worker_budget(self):
+        self.add_doc()
+        self.research.inventory()
+        self.research.control("configure",value={"target":"auto","max_chat_jobs":4})
+        self.research.control("enable")
+        secret=self.base/"fixture.secret"
+        secret.write_text("x"*32)
+        e=ai.Engine(self.db,secret)
+        job=e.enqueue([{"role":"user","content":"synthetic"}],"amd")
+        claim=lambda w: self.research.claim(worker=w,model_id=ai.DEFAULT_MODEL)
+        self.assertIsNone(claim("amd"))
+        self.assertIsNone(claim("nvidia"))
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE jobs SET state='running' WHERE id=?",(job,))
+        self.assertIsNone(claim("nvidia"))
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE jobs SET worker='amd' WHERE id=?",(job,))
+        self.assertIsNone(claim("amd"))
+        self.assertIsNotNone(claim("nvidia"))
+
     def test_four_distinct_research_leases_and_status(self):
         self.add_doc()
         with sqlite3.connect(self.pdf) as db:

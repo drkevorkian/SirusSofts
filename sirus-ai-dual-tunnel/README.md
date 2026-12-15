@@ -218,3 +218,57 @@ Continuous research now uses one dispatcher per configured Gentoo CPU, AMD and N
 ### Optional fourth research endpoint
 
 See [Mac private inference enrollment](../mac-node/README.md#private-mac-cpu-inference-worker-opt-in-separate-from-heartbeat). Gentoo admits a fourth endpoint at fixed localhost port 18588 only with a root-owned opt-in marker and a healthy matching model. The Mac uses a dedicated restricted SSH reverse forward directly to Gentoo, not the public CMS broker. `auto` plus concurrency 4 distributes distinct research leases to all four healthy endpoints; Mac is research-only. Private source excerpts cross the authenticated tunnel only after operator enrollment. All results remain unreviewed and checkpointed in Gentoo. Actual Mac CPU throughput and thermal behavior remain unverified.
+
+### Revisioned derived manual search index (local staging candidate)
+
+The optional local `manual_rag.py --sync --index-revision COMMIT` selects
+a separate fixed sibling filename using an exact 40-character lowercase source
+commit. The matching router startup flag is `--manual-index-revision COMMIT`.
+The operator must stage the candidate first. For an explicit revision the router
+requires an existing readable index schema before initializing its queue.
+The selected path is shared by interactive approved-manual retrieval and the
+background FTS synchronization loop, not adjustable by HTTP submissions.
+Without these flags the original default index path and behavior remain intact.
+
+Use only in a disposable fixture until effective service-user permissions,
+mount identity, integrity, disk space and quiesced OpenRC activation/rollback
+have been qualified. Do not rename/copy an active SQLite database or WAL.
+The other derived relationship index and review queue remain separate and
+unchanged. Staging and verification are separate updater modes; no live switch
+is included in this candidate.
+
+The optional staging preflight is
+`python3 -B manual_rag.py --preflight-index --index-revision COMMIT --minimum-free-bytes BYTES`
+run as the existing inference service account, not root. Supply a minimum
+free-space budget based on the measured corpus and previous index, including
+room for growth and WAL. It checks existing permissions and read-only SQLite
+schema access, index directory/sidecars and available space; it does not grant
+ACLs or build the index. SQLite may maintain its WAL coordination sidecars.
+The space check is a point-in-time lower bound, not a guarantee the build fits.
+Permissions can change after preflight; recheck before actual activation.
+
+After building, `python3 -B manual_rag.py --verify-index --index-revision COMMIT`
+checks SQLite quick-check results, approved document revisions and consistency of
+FTS/part row mappings before considering a candidate for activation. Run it
+under the same service account; it fails closed if the source approval set has
+changed. This is point-in-time structural validation, not a content attestation
+or guarantee that a concurrent source update cannot occur. Runtime retrieval
+continues to revalidate approval state. Do not switch the running service
+until the installer and real quiesced rollback path have been qualified.
+
+### Staged index operator verification (offline candidate)
+
+The reviewed clean checkout must match the full approved commit. The
+`gentoo/upgrade-in-place.sh --stage-index` mode builds a separate index as the
+existing service user. `--check-staged-index` reuses that same source, commit
+and user to verify an existing candidate; it does not build, select, restart,
+or grant permissions. The required source and mount prerequisites are the same
+as for staging. The root-level FTS capability probe uses only the isolated
+system SQLite library, not checkout code. A successful check does **not**
+authorize activation.
+
+The legacy `--apply` path refuses if an explicit index selection marker exists
+(including a malformed or dangling marker). It is not the staged activation
+or recovery path. Do not remove a marker to work around the refusal. Use only
+the separately qualified staged transaction once an actual OpenRC adapter and
+target recovery procedure have been verified.

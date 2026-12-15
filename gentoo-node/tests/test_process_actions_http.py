@@ -1,10 +1,12 @@
 """End-to-end HTTP guard tests for the restricted Gentoo process endpoint."""
 import base64
 import http.client
+import io
 import json
 import sys
 import threading
 import unittest
+from contextlib import closing, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -79,6 +81,39 @@ class ProcessEndpointTests(unittest.TestCase):
             status,_=self.request("POST","/process/control?extra=1",
                 self.headers(self.token()),self.payload())
             self.assertEqual(status,404)
+    def test_early_post_rejections_close_without_logging_unread_body(self):
+        marker="FICTIONAL-REQUEST-PLACEHOLDER"
+        body=json.dumps({"placeholder":marker}).encode()+b"\n"
+        for path,headers,status in (
+            ("/process/control",{},403),
+            ("/process/control",{"Origin":"https://sirussofts.com"},401),
+            ("/not-a-route",{},404),
+            ("/internal/pdf-admin",{"Content-Length":"0"},413),
+        ):
+            with self.subTest(path=path,status=status):
+                output=io.StringIO()
+                with redirect_stdout(output):
+                    with closing(http.client.HTTPConnection(
+                        "127.0.0.1", self.server.server_port, timeout=3,
+                    )) as conn:
+                        conn.request("POST",path,body=body,
+                                     headers={"Host":"sirussofts.com",**headers})
+                        reply=conn.getresponse()
+                        received_status=reply.status
+                        connection=reply.getheader("Connection")
+                        reply.read()
+                self.assertEqual(received_status,status)
+                self.assertFalse(marker in output.getvalue(), "Raw request leaked into logs")
+                self.assertEqual(connection,"close")
+
+    def test_request_log_excludes_user_supplied_target(self):
+        marker="FICTIONAL-TARGET-PLACEHOLDER"
+        output=io.StringIO()
+        with redirect_stdout(output):
+            status,_=self.request("GET","/not-a-route?text="+marker)
+        self.assertEqual(status,404)
+        self.assertFalse(marker in output.getvalue(), "Raw request target leaked into logs")
+
     def test_actual_action_rejects_nonexistent_pid(self):
         token=self.token()
         status,response=self.request("POST","/process/control",

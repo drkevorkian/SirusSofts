@@ -351,8 +351,24 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print("Gentoo dashboard:",fmt % args,flush=True)
 
-    def send(self,status:int,data:bytes,ctype:str,authenticate=False):
+    def log_request(self, code="-", size="-"):
+        # BaseHTTPRequestHandler logs the raw request line, including query
+        # text, and logs malformed input when parsing fails. Keep metadata only.
+        self.log_message("HTTP response status=%s", code)
+
+    def log_error(self, fmt, *args):
+        self.log_message("HTTP protocol error")
+
+    def reject_unread_body(self,status,data,ctype,authenticate=False):
+        # A rejected request can still have bytes queued on this connection.
+        # Do not drain an untrusted body or parse it as another request.
+        return self.send(status,data,ctype,authenticate,close=True)
+
+    def send(self,status:int,data:bytes,ctype:str,authenticate=False,*,close=False):
         self.send_response(status)
+        if close:
+            self.send_header("Connection","close")
+            self.close_connection=True
         self.send_header("Content-Type",ctype)
         self.send_header("Content-Length",str(len(data)))
         self.send_header("Cache-Control","no-store")
@@ -382,13 +398,17 @@ class Handler(BaseHTTPRequestHandler):
         # tunnel. A node-scoped, HMAC-signed request is mandatory here; Basic
         # dashboard passwords and public browser requests are not sufficient.
         if urlsplit(self.path).path != "/internal/pdf-admin":
-            return self.send(404,b"Not found","text/plain; charset=utf-8")
+            return self.reject_unread_body(404,b"Not found","text/plain; charset=utf-8")
         length = self.headers.get("Content-Length", "")
         if (self.headers.get("Transfer-Encoding") or not length.isdecimal() or
                 not 0 < int(length) <= pdf_admin.MAX_BODY):
-            return self.send(413,b"Invalid request size","text/plain; charset=utf-8")
+            return self.reject_unread_body(413,b"Invalid request size","text/plain; charset=utf-8")
         raw = self.rfile.read(int(length))
         try:
+            request = json.loads(raw.decode("utf-8"), object_pairs_hook=pdf_admin.unique_object)
+            if not isinstance(request, dict) or request.get("op") not in ("manual_meta", "manual_page"):
+                return self.send(403,b'{"ok":false,"error":"Private administration required"}',
+                                 "application/json; charset=utf-8")
             payload = pdf_admin.process(
                 raw,self.headers.get("X-Sirus-Pdf-Signature",""),
                 self.server.pdf_key,self.server.config["node_id"])
@@ -415,10 +435,10 @@ class Handler(BaseHTTPRequestHandler):
         host=self.headers.get("Host","").lower()
         origin=self.headers.get("Origin","")
         if host not in dashboard_live.ALLOWED_ORIGINS or origin!=dashboard_live.ALLOWED_ORIGINS[host]:
-            return self.send(403,b'{"ok":false,"error":"Origin rejected"}',
+            return self.reject_unread_body(403,b'{"ok":false,"error":"Origin rejected"}',
                              "application/json; charset=utf-8")
         if self.headers.get("Sec-Fetch-Site","") not in ("","same-origin"):
-            return self.send(403,b'{"ok":false,"error":"Cross-site request"}',
+            return self.reject_unread_body(403,b'{"ok":false,"error":"Cross-site request"}',
                              "application/json; charset=utf-8")
         auth=self.headers.get("Authorization","")
         try:
@@ -429,21 +449,21 @@ class Handler(BaseHTTPRequestHandler):
                    verify(password,self.server.secret)):
                 raise ValueError("Invalid credentials")
         except (ValueError,UnicodeError):
-            return self.send(401,b'{"ok":false,"error":"Admin authentication required"}',
+            return self.reject_unread_body(401,b'{"ok":false,"error":"Admin authentication required"}',
                              "application/json; charset=utf-8",True)
         length=self.headers.get("Content-Length","")
         if (self.headers.get("Transfer-Encoding") or
                 self.headers.get("Content-Type","").split(";")[0].strip().lower()!="application/json"
                 or not length.isdecimal() or not 0<int(length)<=2048):
-            return self.send(413,b'{"ok":false,"error":"Invalid request size or type"}',
+            return self.reject_unread_body(413,b'{"ok":false,"error":"Invalid request size or type"}',
                              "application/json; charset=utf-8")
         token=self.headers.get("X-Sirus-Control-Token","")
         if not dashboard_live.verify_token("process-control:"+self.server.secret,token):
-            return self.send(403,b'{"ok":false,"error":"Control token rejected"}',
+            return self.reject_unread_body(403,b'{"ok":false,"error":"Control token rejected"}',
                              "application/json; charset=utf-8")
         # Fail closed if the normal process-control guard was not initialized.
         if not hasattr(self.server,"control_lock") or not hasattr(self.server,"used_control_tokens"):
-            return self.send(503,b'{"ok":false,"error":"Controls unavailable"}',
+            return self.reject_unread_body(503,b'{"ok":false,"error":"Controls unavailable"}',
                              "application/json; charset=utf-8")
         marker=hashlib.sha256(token.encode()).hexdigest()
         now=time.monotonic()
@@ -452,7 +472,7 @@ class Handler(BaseHTTPRequestHandler):
             for key,expires in list(used.items()):
                 if expires<now: del used[key]
             if marker in used or len(used)>=256:
-                return self.send(403,b'{"ok":false,"error":"Replay or rate limit"}',
+                return self.reject_unread_body(403,b'{"ok":false,"error":"Replay or rate limit"}',
                                  "application/json; charset=utf-8")
             used[marker]=now+100
         try:

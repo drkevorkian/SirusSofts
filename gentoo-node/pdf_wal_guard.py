@@ -7,7 +7,7 @@ second native SQLite handle and close it only after the Python writer closes.
 from __future__ import annotations
 
 import ctypes
-import ctypes.util
+import _sqlite3
 import os
 from pathlib import Path
 import pwd
@@ -19,10 +19,22 @@ _SQLITE_FCNTL_PERSIST_WAL = 10
 
 
 def _library():
-    name = ctypes.util.find_library("sqlite3")
-    if not name:
-        raise RuntimeError("SQLite library unavailable for persistent WAL")
-    lib = ctypes.CDLL(name)
+    # Resolve from the SQLite extension itself, never an unrelated system
+    # copy. Equal version strings alone cannot establish shared WAL state.
+    extension = getattr(_sqlite3, "__file__", None)
+    if not extension:
+        raise RuntimeError("Persistent WAL requires a dynamically accessible Python SQLite library")
+    try:
+        lib = ctypes.CDLL(extension)
+        for symbol in ("sqlite3_libversion", "sqlite3_open_v2", "sqlite3_exec",
+                       "sqlite3_file_control", "sqlite3_close"):
+            getattr(lib, symbol)
+    except (OSError, AttributeError) as exc:
+        raise RuntimeError("Persistent WAL cannot access Python's SQLite library") from exc
+    lib.sqlite3_libversion.argtypes = ()
+    lib.sqlite3_libversion.restype = ctypes.c_char_p
+    if lib.sqlite3_libversion() != sqlite3.sqlite_version.encode("ascii"):
+        raise RuntimeError("Persistent WAL SQLite version does not match Python's SQLite")
     lib.sqlite3_open_v2.argtypes = (
         ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.c_char_p)
     lib.sqlite3_open_v2.restype = ctypes.c_int
@@ -41,12 +53,12 @@ def _library():
 class WalGuard:
     """Final SQLite writer handle requests persistent WAL/SHM at clean close."""
 
-    def __init__(self, path):
-        self._lib = _library()
+    def __init__(self, path, *, _verified_lib=None):
         self._handle = ctypes.c_void_p()
         path = Path(path)
         if path.is_symlink() or not path.is_file():
             raise RuntimeError("SQLite guard requires an existing regular database")
+        self._lib = _verified_lib if _verified_lib is not None else _library()
         rc = self._lib.sqlite3_open_v2(
             os.fsencode(path), ctypes.byref(self._handle),
             _SQLITE_OPEN_READWRITE, None)
@@ -83,8 +95,8 @@ class WalGuard:
 class PersistentWalConnection(sqlite3.Connection):
     """Close Python database first, SQLite WAL-preservation handle last."""
 
-    def enable_wal_guard(self, path):
-        self._wal_guard = WalGuard(path)
+    def enable_wal_guard(self, path, lib):
+        self._wal_guard = WalGuard(path, _verified_lib=lib)
 
     def close(self):
         guard = getattr(self, "_wal_guard", None)
@@ -104,6 +116,7 @@ def open_persistent_wal(path, *, timeout=30):
     # before WalGuard gets a chance to reject it. New regular DBs are allowed.
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise RuntimeError("SQLite WAL path must be a regular file, not a symlink")
+    lib = _library()
     db = sqlite3.connect(
         path, timeout=timeout, isolation_level=None,
         factory=PersistentWalConnection)
@@ -111,7 +124,7 @@ def open_persistent_wal(path, *, timeout=30):
         mode = db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
         if mode.lower() != "wal":
             raise RuntimeError("Expected SQLite WAL mode")
-        db.enable_wal_guard(path)
+        db.enable_wal_guard(path, lib)
         return db
     except BaseException:
         db.close()

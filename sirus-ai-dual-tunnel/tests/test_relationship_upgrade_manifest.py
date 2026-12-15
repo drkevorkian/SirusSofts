@@ -27,7 +27,7 @@ class ManifestTests(unittest.TestCase):
             self.assertTrue((root / "gentoo" / module).is_file(),
                             "Manifest lists missing file " + module)
         self.assertIn("research_modules[@]", script)
-        self.assertIn('python3 -m py_compile "$research_src"', script)
+        self.assertIn('check_python_syntax "$research_src"', script)
 
 
 if __name__ == "__main__":
