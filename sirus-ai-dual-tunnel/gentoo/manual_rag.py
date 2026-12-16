@@ -1029,6 +1029,8 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
         results, per_document, seen_page = [], {}, set()
         if len(requested_model_years(query)) > 1:
             for year in sorted(requested_model_years(query)):
+                if len(results) >= limit:
+                    break
                 for _, part in ranked:
                     if year not in model_years(str(part["filename"])):
                         continue
@@ -1039,6 +1041,8 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
                         per_document[sha] = per_document.get(sha,0)+1
                     break
         for _, part in ranked:
+            if len(results) >= limit:
+                break
             sha = part["sha256"]
             if (sha, part["page"]) in seen_page:
                 continue
@@ -1047,8 +1051,6 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
             results.append(part)
             seen_page.add((sha,part["page"]))
             per_document[sha] = per_document.get(sha,0)+1
-            if len(results)>=limit:
-                break
         if _broad_wiring_lookup(query) and scoped:
             # Source discovery is based on approved *titles* rather than
             # demanding body-text matches from visual-only PDF drawings.

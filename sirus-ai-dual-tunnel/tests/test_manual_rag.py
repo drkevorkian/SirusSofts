@@ -855,6 +855,32 @@ class ManualRagTests(unittest.TestCase):
                             self.source,self.index)
         self.assertEqual(rows, [])
 
+    def test_multi_year_retrieval_never_exceeds_citation_limit(self):
+        for i, year in enumerate(range(2020, 2026), 1):
+            self.add(str(i)*64, f"{year} Example Service Manual.pdf", "approved", 1,
+                     "Synthetic brake inspection procedure.", page=30)
+        db = ingest.connect(self.disk)
+        try:
+            db.execute("INSERT INTO excerpts(sha256,page,part,text) VALUES(?,?,?,?)",
+                       ("1"*64, 31, 1, "Synthetic brake inspection procedure, continuation."))
+            db.commit()
+        finally:
+            db.close()
+        rag.sync(self.source, self.index)
+        query = "Find brake inspection procedures in the service manuals for 2020, 2021, 2022, 2023, 2024"
+        for question in (query, query + ", 2025"):
+            refs = rag.retrieve(question, self.source, self.index)
+            self.assertEqual(len(refs), 5)
+            self.assertEqual([rag.model_years(ref["filename"]) for ref in refs],
+                             [{year} for year in range(2020, 2025)])
+            prompt = rag.augment([{"role": "user", "content": question}], question,
+                                 self.source, self.index)[0]["content"]
+            self.assertEqual(len(rag._MANUAL_BLOCK.findall(prompt)), 5)
+            self.assertNotIn("[M6]", prompt)
+        short = "Find brake inspection procedures for 2020, 2021, 2022"
+        self.assertEqual(len(rag.retrieve(short, self.source, self.index, limit=1)), 1)
+        self.assertEqual(rag.retrieve(short, self.source, self.index, limit=0), [])
+
     def test_my26_my27_summit_rave_exact_years(self):
         old,old_alt,new26,new27,other,wrong,generic=(
             "8"*64,"9"*64,"a"*64,"b"*64,"c"*64,"d"*64,"e"*64)
