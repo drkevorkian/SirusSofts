@@ -493,6 +493,40 @@ class ManualRagTests(unittest.TestCase):
         updated=rag.sync(self.source,self.index)
         self.assertEqual(updated["removed"],1)
 
+    def test_stale_derived_excerpt_or_title_not_used_before_resync(self):
+        sha="e"*64
+        original="Synthetic clutch adjustment measurement 12 mm"
+        corrected="Synthetic clutch adjustment measurement 18 mm"
+        title="Synthetic approved Manual.pdf"
+        self.add(sha,title,"approved",1,original,5)
+        rag.sync(self.source,self.index)
+        question="clutch adjustment measurement"
+        self.assertEqual(rag.retrieve(question,self.source,self.index)[0]["text"],original)
+        changes=(
+            ("UPDATE excerpts SET text=? WHERE sha256=?", (corrected,sha)),
+            ("UPDATE documents SET filename=? WHERE sha256=?", ("Renamed approved Manual.pdf",sha)),
+            ("DELETE FROM excerpts WHERE sha256=?", (sha,)),
+        )
+        for statement,params in changes:
+            with self.subTest(statement=statement):
+                con=ingest.connect(self.disk)
+                con.execute(statement,params)
+                con.close()
+                self.assertEqual(rag.retrieve(question,self.source,self.index),[])
+                prompt=rag.augment([{"role":"user","content":question}],question,self.source,self.index)[0]["content"]
+                self.assertNotIn(original,prompt)
+                con=ingest.connect(self.disk)
+                con.execute("UPDATE documents SET filename=? WHERE sha256=?",(title,sha))
+                con.execute("INSERT OR REPLACE INTO excerpts(sha256,page,part,text) VALUES (?,?,?,?)",
+                            (sha,5,1,original))
+                con.close()
+        con=ingest.connect(self.disk)
+        con.execute("UPDATE excerpts SET text=? WHERE sha256=?",(corrected,sha))
+        con.execute("UPDATE documents SET updated_at=updated_at+1 WHERE sha256=?",(sha,))
+        con.close()
+        rag.sync(self.source,self.index)
+        self.assertEqual(rag.retrieve(question,self.source,self.index)[0]["text"],corrected)
+
     def test_incremental_and_safe_query(self):
         a="f"*64
         self.add(a,"HD10 Manual.pdf","approved",1,"Gearbox detent torque 41 newton meters",9)

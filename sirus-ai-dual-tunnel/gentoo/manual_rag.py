@@ -1000,10 +1000,16 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
                 sha = row["sha256"]
                 if sha not in doc_ids:
                     continue
-                # Revalidate the source DB even when derived index is stale.
-                doc = original.execute(
-                    "SELECT status,reviewed FROM documents WHERE sha256=?", (sha,)).fetchone()
-                if doc is None or doc["status"] != "approved" or doc["reviewed"] != 1:
+                # The derived FTS index is not evidence on its own. Approval
+                # can remain valid while the title or extracted page changes.
+                doc = original.execute("""
+                    SELECT d.filename,e.text FROM documents d
+                    JOIN excerpts e ON e.sha256=d.sha256
+                    WHERE d.sha256=? AND d.status='approved' AND d.reviewed=1
+                    AND d.excerpts>0 AND e.page=? AND e.part=?""",
+                    (sha,row["page"],row["part"])).fetchone()
+                if (doc is None or doc["filename"][:180] != row["filename"]
+                        or doc["text"] != row["body"]):
                     continue
                 key = (sha, row["page"], row["part"])
                 rank = _page_rank(row, query, stage)
