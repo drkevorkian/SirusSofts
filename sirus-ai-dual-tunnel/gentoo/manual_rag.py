@@ -365,9 +365,13 @@ def connect_source(path: Path):
     # Read-only connection: cannot change ingestion state or approvals.
     uri = path.as_uri() + "?mode=ro"
     con = sqlite3.connect(uri, uri=True, timeout=10)
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA query_only=ON")
-    con.execute("PRAGMA busy_timeout=10000")
+    try:
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA query_only=ON")
+        con.execute("PRAGMA busy_timeout=10000")
+    except BaseException:
+        con.close()
+        raise
     return con
 
 
@@ -380,9 +384,14 @@ def connect_index(path: Path, *, writable=False):
         if not path.is_file():
             raise RetrievalUnavailable("Manual search index has not been built")
         con = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
-        con.execute("PRAGMA query_only=ON")
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA busy_timeout=5000")
+    try:
+        if not writable:
+            con.execute("PRAGMA query_only=ON")
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA busy_timeout=5000")
+    except BaseException:
+        con.close()
+        raise
     return con
 
 

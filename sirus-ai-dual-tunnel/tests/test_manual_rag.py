@@ -98,6 +98,39 @@ class ManualRagTests(unittest.TestCase):
             with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed database"):
                 probe.execute("SELECT 1")
 
+    def test_manual_connections_close_when_pragma_setup_fails(self):
+        self.add("a"*64, "Fixture Cabinet Service Manual.pdf", "approved", 1,
+                 "Drawer handle inspection overview.")
+        rag.sync(self.source, self.index)
+        actual_connect = sqlite3.connect
+        opened = []
+
+        def deny_busy_timeout(target, *args, **kwargs):
+            connection = actual_connect(target, *args, **kwargs)
+            opened.append(connection)
+            self.addCleanup(connection.close)
+
+            def authorizer(action, argument, *_):
+                return (sqlite3.SQLITE_DENY
+                        if action == sqlite3.SQLITE_PRAGMA and argument == "busy_timeout"
+                        else sqlite3.SQLITE_OK)
+
+            connection.set_authorizer(authorizer)
+            return connection
+
+        factories = (
+            ("source", lambda: rag.connect_source(self.source)),
+            ("index read", lambda: rag.connect_index(self.index)),
+            ("index write", lambda: rag.connect_index(self.index, writable=True)),
+        )
+        with mock.patch.object(rag.sqlite3, "connect", side_effect=deny_busy_timeout):
+            for name, connect in factories:
+                with self.subTest(factory=name):
+                    with self.assertRaisesRegex(sqlite3.DatabaseError, "not authorized"):
+                        connect()
+                    with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed database"):
+                        opened[-1].execute("SELECT 1")
+
     def test_preflight_rejects_bad_schema_and_root(self):
         with mock.patch.object(rag.os, "geteuid", return_value=0, create=True):
             with self.assertRaises(rag.RetrievalUnavailable):
