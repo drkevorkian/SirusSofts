@@ -929,14 +929,17 @@ def _matched_excerpt(text, query, max_chars=1150):
     if len(text) <= max_chars:
         return text
     terms = _topic_terms(query)
+    clutch_requested = "clutch" in terms
     if _rave_requested(query):
         anchors = ["r.a.v.e", "rave", "exhaust valve", "exhaust power valve"]
     elif _broad_wiring_lookup(query):
         anchors = ["wiring diagram", "wire diagram", "circuit diagram",
                    "electrical schematic", "schematics", "wiring", "circuit"]
-    else:
+    elif clutch_requested:
         anchors = ["primary clutch", "clutch removal", "clutch", "removal"]
-    anchors.extend(t for t in terms if t not in ("clutch","removal","primary"))
+    else:
+        anchors = []
+    anchors.extend(t for t in terms if t not in anchors)
     lowered = text.lower()
     positions = {0}
     for term in anchors[:10]:
@@ -947,8 +950,10 @@ def _matched_excerpt(text, query, max_chars=1150):
         offset = min(offset, len(text)-max_chars)
         window = lowered[offset:offset+max_chars]
         score = sum(min(window.count(t),5) * (5 if t in ("clutch","removal") else 2) for t in terms)
-        if "primary clutch" in window: score += 20
-        if "clutch" in window and "remove" in window: score += 12
+        if clutch_requested and "primary clutch" in window:
+            score += 20
+        if clutch_requested and "clutch" in window and "remove" in window:
+            score += 12
         if re.search(r"\btable of contents\b|\.{4,}\s*\d+\b", window):score -= 50
         if score > best[0]:
             best = (score, offset)

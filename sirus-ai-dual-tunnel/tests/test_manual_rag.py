@@ -734,6 +734,35 @@ class ManualRagTests(unittest.TestCase):
                 refs = rag.retrieve(query, self.source, self.index)
                 self.assertEqual([ref["sha256"] for ref in refs], [service])
 
+    def test_long_excerpt_prefers_requested_topic_over_clutch_preface(self):
+        clutch = "PRIMARY CLUTCH: Remove with the synthetic clutch holder."
+        spacer = " Fictional spacer text. " * 85
+        brake = "BRAKE INSPECTION: The purple test indicator marks the fictional inspection point."
+        wiring = "IGNITION SWITCH: synthetic violet relay."
+        rave = "R.A.V.E. exhaust valve: synthetic silver valve."
+        for sha, filename, topic in (
+            ("a" * 64, "Fictional Service Manual.pdf", brake),
+            ("b" * 64, "SSV 2026 Defender HD10 - Wire Diagram.pdf", wiring),
+            ("c" * 64, "Ski-Doo MY26 Summit 850 Shop Manual.pdf", rave),
+        ):
+            self.add(sha, filename, "approved", 1, clutch + spacer + topic, page=30)
+        rag.sync(self.source, self.index)
+
+        cases = (
+            ("brake inspection", brake, clutch),
+            ("primary clutch removal", clutch, brake),
+            ("2026 Defender HD10 wire diagram ignition switch", wiring, clutch),
+            ("MY26 Ski-Doo Summit 850 R.A.V.E. exhaust valve", rave, clutch),
+        )
+        for question, wanted, unwanted in cases:
+            with self.subTest(question=question):
+                messages = [{"role": "user", "content": question}]
+                augmented = rag.augment(messages, question, self.source, self.index)
+                context = augmented[0]["content"]
+                self.assertIn(wanted, context)
+                if question != "primary clutch removal":
+                    self.assertNotIn(unwanted, context)
+
     def test_broad_2026_hd10_wire_diagram_discovers_approved_image_manuals(self):
         # Neither approved PDF has a searchable wiring diagram body: both
         # are visual drawings, so source discovery MUST use titles.
