@@ -930,9 +930,10 @@ def _matched_excerpt(text, query, max_chars=1150):
         return text
     terms = _topic_terms(query)
     clutch_requested = "clutch" in terms
+    broad_wiring = _broad_wiring_lookup(query)
     if _rave_requested(query):
         anchors = ["r.a.v.e", "rave", "exhaust valve", "exhaust power valve"]
-    elif _broad_wiring_lookup(query):
+    elif broad_wiring:
         anchors = ["wiring diagram", "wire diagram", "circuit diagram",
                    "electrical schematic", "schematics", "wiring", "circuit"]
     elif clutch_requested:
@@ -950,6 +951,8 @@ def _matched_excerpt(text, query, max_chars=1150):
         offset = min(offset, len(text)-max_chars)
         window = lowered[offset:offset+max_chars]
         score = sum(min(window.count(t),5) * (5 if t in ("clutch","removal") else 2) for t in terms)
+        if broad_wiring and _wiring_text_evidence(window):
+            score += 12
         if clutch_requested and "primary clutch" in window:
             score += 20
         if clutch_requested and "clutch" in window and "remove" in window:

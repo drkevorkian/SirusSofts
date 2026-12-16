@@ -763,6 +763,22 @@ class ManualRagTests(unittest.TestCase):
                 if question != "primary clutch removal":
                     self.assertNotIn(unwanted, context)
 
+    def test_broad_wiring_excerpt_keeps_identified_diagram_after_preface(self):
+        title = "SSV 2026 DEFENDER HD10 - Wiring Diagram.pdf"
+        diagram = "Wiring diagram: ignition switch, synthetic green connector."
+        self.add("a" * 64, title, "approved", 1,
+                 "Preface footer. " * 100 + diagram, page=30)
+        rag.sync(self.source, self.index)
+        for question in ("2026 Defender HD10 wire diagram",
+                         "2026 Defender HD10 wire diagram ignition switch"):
+            with self.subTest(question=question):
+                messages = [{"role": "user", "content": question}]
+                augmented = rag.augment(messages, question, self.source, self.index)
+                blocks = rag._MANUAL_BLOCK.findall(augmented[0]["content"])
+                self.assertEqual(len(blocks), 1)
+                self.assertEqual(int(blocks[0][2]), 30)
+                self.assertIn(diagram, blocks[0][3])
+
     def test_broad_2026_hd10_wire_diagram_discovers_approved_image_manuals(self):
         # Neither approved PDF has a searchable wiring diagram body: both
         # are visual drawings, so source discovery MUST use titles.
