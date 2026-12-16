@@ -527,6 +527,51 @@ class ManualRagTests(unittest.TestCase):
         rag.sync(self.source,self.index)
         self.assertEqual(rag.retrieve(question,self.source,self.index)[0]["text"],corrected)
 
+    def test_final_ranked_references_recheck_current_source(self):
+        candidates=(
+            ("a"*64,"SSV 2026 DEFENDER HD10 Service Manual.pdf",
+             "2026 Defender HD10 brake inspection","Synthetic brake inspection."),
+            ("b"*64,"SSV 2026 DEFENDER HD10 - Wiring Diagram.pdf",
+             "2026 Defender HD10 wiring diagram","Synthetic wiring diagram "),
+        )
+        rank=rag._page_rank
+        for sha,title,query,body in candidates:
+            with self.subTest(query=query):
+                self.add(sha,title,"approved",1,body,page=30)
+                with sqlite3.connect(self.source) as db:
+                    db.execute("INSERT INTO excerpts(sha256,page,part,text) VALUES (?,31,1,?)",
+                               (sha,body+" junction"*50))
+                    db.execute("UPDATE documents SET excerpts=2 WHERE sha256=?",(sha,))
+                rag.sync(self.source,self.index)
+                self.assertEqual([r["page"] for r in rag.retrieve(query,self.source,self.index)],[30,31])
+                fired=[]
+                def change_after_validation(row,*args):
+                    result=rank(row,*args)
+                    if row["sha256"]==sha and row["page"]==31 and not fired:
+                        with sqlite3.connect(self.source) as db:
+                            db.execute("UPDATE excerpts SET text=? WHERE sha256=? AND page=31",
+                                       ("Stale replacement",sha))
+                        fired.append(True)
+                    return result
+                with mock.patch.object(rag,"_page_rank",side_effect=change_after_validation):
+                    refs=rag.retrieve(query,self.source,self.index)
+                self.assertTrue(fired)
+                self.assertEqual([r["page"] for r in refs],[30])
+                with sqlite3.connect(self.source) as db:
+                    db.execute("UPDATE excerpts SET text=? WHERE sha256=? AND page=31",
+                               (body+" junction"*50,sha))
+                fired.clear()
+                def revoke_after_validation(row,*args):
+                    result=rank(row,*args)
+                    if row["sha256"]==sha and not fired:
+                        with sqlite3.connect(self.source) as db:
+                            db.execute("UPDATE documents SET status='ready' WHERE sha256=?",(sha,))
+                        fired.append(True)
+                    return result
+                with mock.patch.object(rag,"_page_rank",side_effect=revoke_after_validation):
+                    self.assertEqual(rag.retrieve(query,self.source,self.index),[])
+                self.assertTrue(fired)
+
     def test_incremental_and_safe_query(self):
         a="f"*64
         self.add(a,"HD10 Manual.pdf","approved",1,"Gearbox detent torque 41 newton meters",9)

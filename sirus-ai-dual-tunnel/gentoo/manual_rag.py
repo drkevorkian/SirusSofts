@@ -957,6 +957,37 @@ def _matched_excerpt(text, query, max_chars=1150):
         "…" if offset+max_chars < len(text) else "")
 
 
+def _current_references(original, refs, query):
+    """Check every selected locator against a single current source snapshot."""
+    if not refs:
+        return []
+    valid = []
+    original.execute("BEGIN")
+    try:
+        for ref in refs:
+            row = original.execute("""
+                SELECT d.filename,e.text FROM documents d
+                JOIN excerpts e ON e.sha256=d.sha256
+                WHERE d.sha256=? AND d.status='approved' AND d.reviewed=1
+                AND d.excerpts>0 AND e.page=? AND e.part=?""",
+                (ref["sha256"], ref["page"], ref["part"])).fetchone()
+            if row is None:
+                continue
+            if ref.get("reference_only"):
+                if row["filename"] != ref["filename"] or not row["text"].strip():
+                    continue
+                if ref.get("engine_mention"):
+                    engine = _engine_context_in_document(original, ref["sha256"], query)
+                    if engine is None or any(engine[key] != ref[key] for key in ("page", "part", "text")):
+                        continue
+            elif row["filename"][:180] != ref["filename"] or row["text"] != ref["text"]:
+                continue
+            valid.append(ref)
+    finally:
+        original.rollback()
+    return valid
+
+
 def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
     checked_paths(source, index)
     words = keywords(query)
@@ -1117,8 +1148,8 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
                         query, ref["filename"])
                     discovered.append(additional)
                     selected.add((ref["sha256"],ref["page"]))
-            return discovered
-        return results
+            return _current_references(original, discovered, query)
+        return _current_references(original, results, query)
 
 
 def verify_reviewed_specification(claim, *, scope, reviewed, source: Path = SOURCE):
