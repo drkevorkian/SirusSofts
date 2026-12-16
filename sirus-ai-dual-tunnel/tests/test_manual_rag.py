@@ -633,6 +633,35 @@ class ManualRagTests(unittest.TestCase):
                                        [{"role": "system", "content": message}]),
             "Here is an answer based on [M1].")
 
+    def test_broad_catalog_rechecks_title_and_excerpt_eligibility(self):
+        sha = "a" * 64
+        title = "SSV 2026 DEFENDER HD10 - Wiring Diagram.pdf"
+        query = "2026 Defender HD10 wiring diagram"
+        self.add(sha, title, "approved", 1, "Fictional front matter")
+        rag.sync(self.source, self.index)
+        original_scope = rag._vehicle_scope
+
+        for column, value in (
+            ("filename", "SSV 2025 DEFENDER HD11 - Wiring Diagram.pdf"),
+            ("excerpts", 0),
+            ("status", "ready"),
+        ):
+            with self.subTest(column=column):
+                def change_after_shortlist(*args):
+                    shortlisted = original_scope(*args)
+                    self.assertEqual(len(shortlisted), 1)
+                    with sqlite3.connect(self.source) as con:
+                        con.execute(f"UPDATE documents SET {column}=? WHERE sha256=?",
+                                    (value, sha))
+                    return shortlisted
+
+                with sqlite3.connect(self.source) as con:
+                    con.execute("UPDATE documents SET filename=?,excerpts=1,status='approved'",
+                                (title,))
+                self.assertEqual(len(rag.retrieve(query, self.source, self.index)), 1)
+                with mock.patch.object(rag, "_vehicle_scope", side_effect=change_after_shortlist):
+                    self.assertEqual(rag.retrieve(query, self.source, self.index), [])
+
     def test_broad_2026_hd10_wire_diagram_discovers_approved_image_manuals(self):
         # Neither approved PDF has a searchable wiring diagram body: both
         # are visual drawings, so source discovery MUST use titles.

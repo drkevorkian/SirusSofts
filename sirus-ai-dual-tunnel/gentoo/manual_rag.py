@@ -1070,13 +1070,13 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
             for _, sha, name, _ in scoped:
                 if len(discovered) >= limit:
                     break
-                # The source DB is authoritative. Do not expose a fallback
-                # catalog reference if approval was revoked since the initial
-                # title shortlist was read.
+                # The catalog title establishes year/engine scope. Recheck
+                # it with approval and excerpt eligibility before using it.
                 fresh = original.execute(
-                    "SELECT status,reviewed FROM documents WHERE sha256=?",
+                    "SELECT filename FROM documents WHERE sha256=? "
+                    "AND status='approved' AND reviewed=1 AND excerpts>0",
                     (sha,)).fetchone()
-                if fresh is None or fresh["status"] != "approved" or fresh["reviewed"] != 1:
+                if fresh is None or fresh["filename"] != name:
                     continue
                 unverified = _engine_not_named(query, name)
                 # Inspect the full extracted content of every shortlisted PDF.
