@@ -1110,5 +1110,31 @@ class ManualRagTests(unittest.TestCase):
             self.mounted.start()
 
 
+
+class ManualContextCautionBudgetTests(unittest.TestCase):
+    def test_caution_preserves_approved_excerpt_and_source_within_budget(self):
+        question = "Find the approved repair manual."
+        for flags, warnings in (
+            ({"variant_unverified": True}, ("SUMMIT ENGINE/VARIANT UNVERIFIED",)),
+            ({"engine_unverified": True}, ("ENGINE APPLICABILITY UNVERIFIED",)),
+            ({"variant_unverified": True, "engine_unverified": True},
+             ("SUMMIT ENGINE/VARIANT UNVERIFIED", "ENGINE APPLICABILITY UNVERIFIED")),
+        ):
+            with self.subTest(flags=flags):
+                reference = dict(filename="Synthetic service manual", page=8,
+                                 sha256="a"*64,
+                                 text="Synthetic repair instruction. "*150,
+                                 **flags)
+                with mock.patch.object(rag, "retrieve", return_value=[reference]):
+                    context = rag.augment(
+                        [{"role": "user", "content": question}],
+                        question, max_context=1400)[0]["content"]
+                for warning in warnings:
+                    self.assertIn(warning, context)
+                self.assertIn("[M1] Synthetic service manual | PDF page 8", context)
+                self.assertIn("Synthetic repair instruction.", context)
+                self.assertLessEqual(len(context), 1400)
+
+
 if __name__ == "__main__":
     unittest.main()

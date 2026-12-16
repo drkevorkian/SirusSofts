@@ -1201,20 +1201,29 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, m
                            "or circuit details have been inspected. Offer the "
                            "manual viewer link; do not invent a diagram.")
         else:
-            passage = _matched_excerpt(str(ref["text"]),question,min(free,1200))
+            caution = ""
             if ref.get("engine_unverified"):
-                passage = ("ENGINE APPLICABILITY UNVERIFIED: The PDF filename "
+                caution = ("ENGINE APPLICABILITY UNVERIFIED: The PDF filename "
                            "does not explicitly identify the requested HD "
                            "engine. No occurrence of the requested HD engine "
                            "was found in the scanned extracted page text. "
                            "Even a page mentioning wiring cannot establish "
                            "HD10 compatibility. Check the manual coverage "
-                           "before relying on circuits.\n" + passage)
-        if ref.get("variant_unverified"):
-            passage = ("SUMMIT ENGINE/VARIANT UNVERIFIED: This source title "
-                       "does not confirm the requested Summit 850 engine. "
-                       "Verify vehicle coverage before using its procedures.\n"
-                       + passage)
+                           "before relying on circuits.\n")
+        variant_caution = (
+            "SUMMIT ENGINE/VARIANT UNVERIFIED: This source title "
+            "does not confirm the requested Summit 850 engine. "
+            "Verify vehicle coverage before using its procedures.\n"
+            if ref.get("variant_unverified") else ""
+        )
+        if ref.get("reference_only"):
+            passage = variant_caution + passage
+        else:
+            caution = variant_caution + caution
+            excerpt_budget = min(free - len(caution), 1200)
+            if excerpt_budget <= 0:
+                break
+            passage = caution + _matched_excerpt(str(ref["text"]), question, excerpt_budget)
         # PDF text cannot close its evidence block or open a new one.
         for marker in ("[BEGIN MANUAL DATA]", "[END MANUAL DATA]"):
             passage = passage.replace(marker, "［" + marker[1:])
