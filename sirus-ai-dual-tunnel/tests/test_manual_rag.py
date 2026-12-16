@@ -1342,6 +1342,19 @@ class ManualRagTests(unittest.TestCase):
                 answer="R.A.V.E. exhaust valve inspection overview "+cite
                 self.assertEqual(rag.guard_manual_answer(answer,context),answer)
 
+    def test_manual_guard_disallows_partial_standalone_page_numbers(self):
+        self.add("a"*64, "Fixture Storage Cabinet Service Manual.pdf",
+                 "approved", 1, "Drawer handle inspection overview.", page=8)
+        rag.sync(self.source, self.index)
+        q = "Drawer handle inspection from the cabinet service manual"
+        context = rag.augment([{"role":"user","content":q}], q, self.source, self.index)
+        valid = "Inspect the handle [M1]. See PDF page 8."
+        self.assertEqual(rag.guard_manual_answer(valid, context), valid)
+        for fragment in ("8.5", "8/9"):
+            with self.subTest(fragment=fragment):
+                answer = f"Inspect the handle [M1]. See PDF page {fragment}."
+                self.assertIn("withheld", rag.guard_manual_answer(answer, context))
+
     def test_manual_guard_no_manual_context_unchanged(self):
         response="A general explanation of how to inspect a device."
         self.assertEqual(rag.guard_manual_answer(

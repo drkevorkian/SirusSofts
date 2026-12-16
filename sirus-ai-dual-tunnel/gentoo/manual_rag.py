@@ -1399,8 +1399,9 @@ def guard_manual_answer(answer, messages):
         SOURCE_START in answer or SOURCE_END in answer
         or any(citation is None for citation in citations)
         or any(number not in references for number in citation_ids)
-        or any(not _supported_pages(page_list, retrieved_pages)
-               for page_list in _PAGE_CITATION.findall(answer))
+        or any(not _supported_pages(page.group(1), retrieved_pages)
+               or re.match(r"[./][0-9]", answer[page.end():])
+               for page in _PAGE_CITATION.finditer(answer))
         or any(number not in references or not _supported_pages(page_list, {references[number]})
                for number, page_list in _LABELLED_PAGE_CITATION.findall(answer))
     )
