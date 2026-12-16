@@ -1242,7 +1242,7 @@ _MANUAL_BLOCK = re.compile(
     re.M | re.S,
 )
 _PAGE_PREFIX = r"\b(?:PDF\s+)?(?:pages?|p{1,2}\.?(?!\w)|pgs?\.?(?!\w))\s*[:#]?\s*"
-_PAGE_ITEM = r"[0-9]{1,8}(?:\s*(?:[-–—]|\bto\b)\s*[0-9]{1,8})?"
+_PAGE_ITEM = r"[0-9]+(?:\s*(?:[-–—]|\bto\b)\s*[0-9]+)?"
 _PAGE_LIST = _PAGE_ITEM + r"(?:\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)"+_PAGE_ITEM+r")*\b"
 _PAGE_CITATION = re.compile(_PAGE_PREFIX+r"("+_PAGE_LIST+r")", re.I)
 _LABELLED_PAGE_CITATION = re.compile(
@@ -1259,7 +1259,10 @@ def _manual_context(messages):
 
 def _supported_pages(citation, pages):
     for item in re.finditer(_PAGE_ITEM, citation, re.I):
-        numbers = tuple(map(int,re.findall(r"[0-9]+", item.group(0))))
+        tokens = re.findall(r"[0-9]+", item.group(0))
+        if any(len(token) > 8 for token in tokens):
+            return False
+        numbers = tuple(map(int, tokens))
         first, last = numbers[0], numbers[-1]
         if last < first or last-first >= len(pages):
             return False

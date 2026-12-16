@@ -1065,6 +1065,20 @@ class ManualRagTests(unittest.TestCase):
             "Inspect the valves and replace them if worn.",context)
         self.assertIn("withheld",no_cite)
 
+    def test_manual_guard_rejects_oversized_page_citations(self):
+        sha="a"*64
+        self.add(sha,"SKI-DOO 2026 SUMMIT (850 E-TEC Gen5) - Shop Manual.pdf",
+                 "approved",1,"R.A.V.E. exhaust valve service overview.",page=96)
+        rag.sync(self.source,self.index)
+        q="MY26 Summit 850 R.A.V.E. inspection from the service manual"
+        context=rag.augment([{"role":"user","content":q}],q,self.source,self.index)
+        for cited in ("999999999", "96-999999999", "96, 999999999", "9"*5000):
+            with self.subTest(length=len(cited)):
+                answer=f"R.A.V.E. exhaust valve overview [M1, pg. {cited}]."
+                self.assertIn("withheld",rag.guard_manual_answer(answer,context))
+        valid="R.A.V.E. exhaust valve overview [M1, pg. 96]."
+        self.assertEqual(rag.guard_manual_answer(valid,context),valid)
+
     def test_manual_guard_no_manual_context_unchanged(self):
         response="A general explanation of how to inspect a device."
         self.assertEqual(rag.guard_manual_answer(
