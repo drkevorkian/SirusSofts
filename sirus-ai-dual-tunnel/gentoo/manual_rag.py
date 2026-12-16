@@ -958,15 +958,14 @@ def _matched_excerpt(text, query, max_chars=1150):
     else:
         anchors = []
     anchors.extend(t for t in terms if t not in anchors)
-    lowered = text.lower()
     positions = {0}
     for term in anchors[:10]:
-        for match in list(re.finditer(re.escape(term), lowered))[:80]:
+        for match in list(re.finditer(re.escape(term), text, re.I))[:80]:
             positions.add(max(0, match.start() - 200))
     best = (float("-inf"), 0)
     for offset in positions:
         offset = min(offset, len(text)-max_chars)
-        window = lowered[offset:offset+max_chars]
+        window = text[offset:offset+max_chars].lower()
         score = sum(min(window.count(t),5) * (5 if t in ("clutch","removal") else 2) for t in terms)
         if broad_wiring and _wiring_text_evidence(window):
             score += 12

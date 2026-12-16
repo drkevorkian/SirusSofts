@@ -1410,6 +1410,16 @@ class ManualRagTests(unittest.TestCase):
                 answer = f"Inspect the handle [M1]. See PDF page {fragment}."
                 self.assertIn("withheld", rag.guard_manual_answer(answer, context))
 
+    def test_unicode_case_expansion_does_not_displace_matching_excerpt(self):
+        target = "Drawer handle inspection marker 581."
+        self.add("a"*64, "Fixture Cabinet Service Manual.pdf", "approved", 1,
+                 "İ " * 690 + target + " Fixture filler." * 170, page=8)
+        rag.sync(self.source, self.index)
+        question = "Drawer handle inspection from the cabinet service manual"
+        context = rag.augment([{"role":"user","content":question}], question,
+                              self.source, self.index)
+        self.assertIn(target, context[0]["content"])
+
     def test_manual_guard_no_manual_context_unchanged(self):
         response="A general explanation of how to inspect a device."
         self.assertEqual(rag.guard_manual_answer(
