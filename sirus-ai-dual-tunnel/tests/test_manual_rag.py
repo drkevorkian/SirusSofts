@@ -595,6 +595,17 @@ class ManualRagTests(unittest.TestCase):
         self.assertEqual({row["filename"] for row in passages},
                          {"MY27 Defender HD-11 Shop Manual.pdf"})
 
+    def test_generic_wiring_exclusion_keeps_relevant_non_wiring_reference(self):
+        wiring, bulletin = "a"*64, "b"*64
+        self.add(wiring, "Wiring Diagram.pdf", "approved", 1,
+                 "Primary clutch removal.", page=3)
+        self.add(bulletin, "Clutch Service Bulletin.pdf", "approved", 1,
+                 "Primary clutch removal.", page=8)
+        rag.sync(self.source, self.index)
+        refs = rag.retrieve("primary clutch removal; do not cite wiring diagrams",
+                            self.source, self.index)
+        self.assertEqual({row["sha256"] for row in refs}, {bulletin})
+
     def test_2027_hd11_shop_procedure_not_wiring_or_contents(self):
         shop = "1" * 64
         wiring = "2" * 64

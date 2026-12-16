@@ -1016,19 +1016,23 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
         if scoped is not None and not scoped:
             return []  # A requested platform or manual type had no approved match.
         scope_ids = [r[1] for r in scoped or ()]
+        excludes_wiring = _negated_document_mention(query.lower(), WIRING_PATTERN)
         if (requested_model_years(query)
                 or re.search(r"\bhd[\s_-]*\d+\b", query.lower())
                 or _summit_requested(query)
                 or re.search(r"\bski[\s_-]*doo\b", query,re.I)
-                or re.search(WIRING_PATTERN, query.lower())) and not scoped:
+                or (not excludes_wiring and re.search(WIRING_PATTERN, query.lower()))) and not scoped:
             return []  # fail closed on a requested year/variant/document type
         if scoped:
             doc_ids = set(scope_ids)
-        elif _negated_document_mention(query.lower(), SHOP_MANUAL_PATTERN):
-            # Keep generic FTS ranking, but honor explicit manual exclusions
-            # even when the question requests no positive vehicle scope.
-            doc_ids = {row["sha256"] for row in approved
-                       if not _is_shop_manual_title(row["filename"])}
+        else:
+            excludes_shop = _negated_document_mention(query.lower(), SHOP_MANUAL_PATTERN)
+            # Keep generic FTS ranking while honoring explicit exclusions.
+            if excludes_shop or excludes_wiring:
+                doc_ids = {row["sha256"] for row in approved
+                           if not (excludes_shop and _is_shop_manual_title(row["filename"]))
+                           and not (excludes_wiring and WIRING_FILENAME.search(
+                               str(row["filename"]).lower().replace("_", " ").replace("-", " ")))}
         passes = _fts_passes(query, bool(scoped))
         if not passes:
             return []
