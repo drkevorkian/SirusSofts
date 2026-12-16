@@ -617,6 +617,19 @@ class ManualRagTests(unittest.TestCase):
                             self.source, self.index)
         self.assertEqual({row["sha256"] for row in refs}, {commander})
 
+    def test_model_year_with_filename_underscore_is_retrievable(self):
+        exact, older = "a"*64, "b"*64
+        self.add(exact, "MY2027_Defender_HD11_Shop_Manual.pdf", "approved", 1,
+                 "Primary clutch removal.", page=3)
+        self.add(older, "MY2026_Defender_HD11_Shop_Manual.pdf", "approved", 1,
+                 "Primary clutch removal.", page=8)
+        rag.sync(self.source, self.index)
+        for query in ("2027 Defender HD11 shop manual primary clutch removal",
+                      "2027 Defender HD11 shop manual primary clutch removal; avoid MY2026_source"):
+            with self.subTest(query=query):
+                refs = rag.retrieve(query, self.source, self.index)
+                self.assertEqual({row["sha256"] for row in refs}, {exact})
+
     def test_2027_hd11_shop_procedure_not_wiring_or_contents(self):
         shop = "1" * 64
         wiring = "2" * 64

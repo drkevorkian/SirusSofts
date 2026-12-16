@@ -457,6 +457,7 @@ def sync(source: Path = SOURCE, index: Path = INDEX, *, batch_limit=None, progre
 
 def model_years(text):
     """Parse MY26, MY 26, MY2026 and 2026 as model year 2026."""
+    text = text.replace("_", " ")  # Filename separators must delimit model years.
     years = set(int(hit) for hit in re.findall(r"\b20\d{2}\b", text, re.I))
     for token in re.findall(r"\bmy[\s_-]*(20\d{2}|\d{2})\b", text, re.I):
         years.add(int(token) if len(token) == 4 else 2000 + int(token))
@@ -469,7 +470,7 @@ def requested_model_years(query):
         r"\b(?:not|never|avoid|exclude|excluding|without)\s+"
         r"(?:(?:using|substituting|substitute|the|an|a|older|manuals?|for|from)\s+){0,5}"
         r"(?:my[\s_-]*(?:20)?\d{2}|20\d{2})\b",
-        "", query, flags=re.I)
+        "", query.replace("_", " "), flags=re.I)
     return model_years(without_exclusions)
 
 
