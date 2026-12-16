@@ -1004,7 +1004,8 @@ def _current_references(original, refs, query):
                     engine = _engine_context_in_document(original, ref["sha256"], query)
                     if engine is None or any(engine[key] != ref[key] for key in ("page", "part", "text")):
                         continue
-            elif row["filename"][:180] != ref["filename"] or row["text"] != ref["text"]:
+            elif (row["filename"][:180] != ref["filename"] or row["text"] != ref["text"]
+                  or ("title_years" in ref and model_years(row["filename"]) != set(ref["title_years"]))):
                 continue
             valid.append(ref)
     finally:
@@ -1082,6 +1083,7 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
                     valid[key] = (rank, dict(
                         sha256=sha, filename=row["filename"], page=row["page"],
                         part=row["part"], text=row["body"],
+                        title_years=tuple(sorted(model_years(doc["filename"]))),
                         variant_unverified=(
                             (_summit_requested(query) and
                              not re.search(r"\bsummit\b",str(row["filename"]),re.I))
@@ -1103,7 +1105,7 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
                 if len(results) >= limit:
                     break
                 for _, part in ranked:
-                    if year not in model_years(str(part["filename"])):
+                    if year not in part["title_years"]:
                         continue
                     sha = part["sha256"]
                     if (sha,part["page"]) not in seen_page:
@@ -1230,7 +1232,7 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, m
                     "viewer; ask for vehicle platform if multiple manuals match. "
                     "Do not refuse simply because the query is brief.\n")
     requested = requested_model_years(question)
-    coverage = set().union(*(model_years(str(r["filename"])) for r in refs)) if refs else set()
+    coverage = set().union(*(r.get("title_years", model_years(str(r["filename"]))) for r in refs))
     missing = sorted(requested-coverage)
     if missing:
         context += ("No APPROVED matching excerpts were retrieved for " +

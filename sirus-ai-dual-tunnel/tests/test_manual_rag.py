@@ -1420,6 +1420,18 @@ class ManualRagTests(unittest.TestCase):
                               self.source, self.index)
         self.assertIn(target, context[0]["content"])
 
+    def test_long_approved_title_does_not_hide_retrieved_model_year(self):
+        sha = "a"*64
+        title = "Cabinet Service Manual " + "reference appendix " * 10 + "MY2027.pdf"
+        self.add(sha, title, "approved", 1, "Drawer handle inspection overview.", page=8)
+        rag.sync(self.source, self.index)
+        q = "2027 cabinet service manual drawer handle inspection"
+        refs = rag.retrieve(q, self.source, self.index)
+        self.assertEqual({r["sha256"] for r in refs}, {sha})
+        context = rag.augment([{"role":"user","content":q}], q, self.source, self.index)
+        self.assertIn("Drawer handle inspection overview.", context[0]["content"])
+        self.assertNotIn("No APPROVED matching excerpts were retrieved for MY27", context[0]["content"])
+
     def test_manual_guard_no_manual_context_unchanged(self):
         response="A general explanation of how to inspect a device."
         self.assertEqual(rag.guard_manual_answer(
