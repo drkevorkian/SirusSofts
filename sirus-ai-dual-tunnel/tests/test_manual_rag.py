@@ -76,6 +76,28 @@ class ManualRagTests(unittest.TestCase):
             rag.preflight_index_build(self.source, selected, minimum_free_bytes=1)
         self.assertFalse(selected.exists())
 
+    def test_fts_capability_probes_close_their_real_connections(self):
+        self.add("a"*64, "Fixture Cabinet Service Manual.pdf", "approved", 1,
+                 "Drawer handle inspection overview.")
+        actual_connect = sqlite3.connect
+        probes = []
+
+        def track_connect(target, *args, **kwargs):
+            connection = actual_connect(target, *args, **kwargs)
+            if target == ":memory:":
+                probes.append(connection)
+                self.addCleanup(connection.close)
+            return connection
+
+        with mock.patch.object(rag.sqlite3, "connect", side_effect=track_connect):
+            rag.preflight_index_build(self.source, self.index, minimum_free_bytes=1)
+            with mock.patch.object(sys, "argv", ["manual_rag", "--check"]):
+                rag.main()
+        self.assertEqual(len(probes), 2)
+        for probe in probes:
+            with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed database"):
+                probe.execute("SELECT 1")
+
     def test_preflight_rejects_bad_schema_and_root(self):
         with mock.patch.object(rag.os, "geteuid", return_value=0, create=True):
             with self.assertRaises(rag.RetrievalUnavailable):

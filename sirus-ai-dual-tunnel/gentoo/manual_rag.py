@@ -337,7 +337,7 @@ def preflight_index_build(source: Path, index: Path, *, minimum_free_bytes: int)
     with closing(connect_source(source)) as con:
         con.execute("SELECT sha256, updated_at FROM documents LIMIT 1").fetchone()
         con.execute("SELECT sha256, page, part, text FROM excerpts LIMIT 1").fetchone()
-    with sqlite3.connect(":memory:") as db:
+    with closing(sqlite3.connect(":memory:")) as db:
         db.execute("CREATE VIRTUAL TABLE preflight USING fts5(x)")
 
 
@@ -1505,7 +1505,7 @@ def main():
             parser.exit(1, "Staged index verification failed; leave the prior index selected.\n")
         return
     if args.check:
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             db.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
         print("PASS: local FTS5 supported")
         return
