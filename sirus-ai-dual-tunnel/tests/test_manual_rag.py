@@ -707,6 +707,28 @@ class ManualRagTests(unittest.TestCase):
                 with mock.patch.object(rag, "_vehicle_scope", side_effect=change_after_shortlist):
                     self.assertEqual(rag.retrieve(query, self.source, self.index), [])
 
+    def test_unscoped_manual_exclusions_filter_service_titles(self):
+        handbook, service = "a" * 64, "b" * 64
+        self.add(handbook, "SSV Commander Owner Handbook.pdf", "approved", 1,
+                 "Synthetic brake inspection.", page=30)
+        self.add(service, "SSV Commander Service Manual.pdf", "approved", 1,
+                 "Synthetic brake inspection.", page=30)
+        rag.sync(self.source, self.index)
+
+        for manual_type in ("shop", "service", "repair"):
+            with self.subTest(manual_type=manual_type):
+                query = f"brake inspection, not the {manual_type} manual"
+                refs = rag.retrieve(query, self.source, self.index)
+                self.assertEqual([ref["sha256"] for ref in refs], [handbook])
+        for query, expected in (
+            ("brake inspection", {handbook, service}),
+            ("brake inspection in the service manual", {service}),
+            ("Commander brake inspection, not the service manual", {handbook}),
+        ):
+            with self.subTest(query=query):
+                refs = rag.retrieve(query, self.source, self.index)
+                self.assertEqual({ref["sha256"] for ref in refs}, expected)
+
     def test_explicit_platform_and_manual_type_do_not_fall_back(self):
         handbook, service = "a" * 64, "b" * 64
         self.add(handbook, "SSV Commander Owner Handbook.pdf", "approved", 1,

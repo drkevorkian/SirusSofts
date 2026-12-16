@@ -738,6 +738,14 @@ def _document_contains_wiring_content(db, sha):
     return row is not None
 
 
+SHOP_MANUAL_PATTERN = r"\b(?:shop|service|repair)\s+manuals?\b"
+
+
+def _is_shop_manual_title(filename):
+    title = str(filename).lower().replace("_", " ").replace("-", " ")
+    return any(kind in title for kind in ("shop manual", "service manual", "repair manual"))
+
+
 def _vehicle_scope(query, approved, source_db=None):
     """Scope explicit model/year/document-type questions before searching pages.
 
@@ -748,11 +756,10 @@ def _vehicle_scope(query, approved, source_db=None):
     years = requested_model_years(query)
     model = re.search(r"\bhd[\s_-]*(?:\d{1,2})\b", query_l)
     model_id = re.sub(r"[\s_-]+", "", model.group()) if model else ""
-    shop_pattern = r"\b(?:shop|service|repair)\s+manuals?\b"
     wiring_pattern = WIRING_PATTERN
-    excludes_shop = _negated_document_mention(query_l, shop_pattern)
+    excludes_shop = _negated_document_mention(query_l, SHOP_MANUAL_PATTERN)
     excludes_wiring = _negated_document_mention(query_l, wiring_pattern)
-    asks_shop = bool(re.search(shop_pattern,query_l)) and not excludes_shop
+    asks_shop = bool(re.search(SHOP_MANUAL_PATTERN,query_l)) and not excludes_shop
     asks_wiring = bool(re.search(wiring_pattern,query_l)) and not excludes_wiring
     platform = ""
     if "defender" in query_l or "traxter" in query_l:
@@ -799,7 +806,7 @@ def _vehicle_scope(query, approved, source_db=None):
         if platform == "maverick" and not (
                 "maverick" in title or re.search(r"\bmav\b", title)):
             continue
-        is_shop = "shop manual" in title or "service manual" in title or "repair manual" in title
+        is_shop = _is_shop_manual_title(row["filename"])
         is_wiring = bool(WIRING_FILENAME.search(title))
         if (browse_wiring and not is_wiring and
                 title.lstrip().startswith("ssv ") and
@@ -1012,13 +1019,17 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
         scope_ids = [r[1] for r in scoped or ()]
         if (requested_model_years(query)
                 or re.search(r"\bhd[\s_-]*\d+\b", query.lower())
-                or "shop manual" in query.lower()
                 or _summit_requested(query)
                 or re.search(r"\bski[\s_-]*doo\b", query,re.I)
                 or re.search(WIRING_PATTERN, query.lower())) and not scoped:
             return []  # fail closed on a requested year/variant/document type
         if scoped:
             doc_ids = set(scope_ids)
+        elif _negated_document_mention(query.lower(), SHOP_MANUAL_PATTERN):
+            # Keep generic FTS ranking, but honor explicit manual exclusions
+            # even when the question requests no positive vehicle scope.
+            doc_ids = {row["sha256"] for row in approved
+                       if not _is_shop_manual_title(row["filename"])}
         passes = _fts_passes(query, bool(scoped))
         if not passes:
             return []
