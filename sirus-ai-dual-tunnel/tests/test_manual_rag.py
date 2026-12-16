@@ -707,6 +707,33 @@ class ManualRagTests(unittest.TestCase):
                 with mock.patch.object(rag, "_vehicle_scope", side_effect=change_after_shortlist):
                     self.assertEqual(rag.retrieve(query, self.source, self.index), [])
 
+    def test_explicit_platform_and_manual_type_do_not_fall_back(self):
+        handbook, service = "a" * 64, "b" * 64
+        self.add(handbook, "SSV Commander Owner Handbook.pdf", "approved", 1,
+                 "Synthetic brake inspection procedure.", page=30)
+        rag.sync(self.source, self.index)
+
+        for query in ("Defender brake inspection",
+                      "brake inspection in the service manual",
+                      "brake inspection in the repair manual"):
+            with self.subTest(query=query):
+                self.assertEqual(rag.retrieve(query, self.source, self.index), [])
+
+        for query in ("brake inspection", "Commander brake inspection",
+                      "brake inspection, not the service manual"):
+            with self.subTest(query=query):
+                refs = rag.retrieve(query, self.source, self.index)
+                self.assertEqual([ref["sha256"] for ref in refs], [handbook])
+
+        self.add(service, "SSV Defender Service Manual.pdf", "approved", 1,
+                 "Synthetic brake inspection procedure.", page=31)
+        rag.sync(self.source, self.index)
+        for query in ("Defender brake inspection", "brake inspection in the service manual",
+                      "brake inspection in the repair manual"):
+            with self.subTest(query=query):
+                refs = rag.retrieve(query, self.source, self.index)
+                self.assertEqual([ref["sha256"] for ref in refs], [service])
+
     def test_broad_2026_hd10_wire_diagram_discovers_approved_image_manuals(self):
         # Neither approved PDF has a searchable wiring diagram body: both
         # are visual drawings, so source discovery MUST use titles.

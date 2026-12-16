@@ -843,7 +843,7 @@ def _vehicle_scope(query, approved, source_db=None):
                     break
         first.extend(row for row in qualified if row[1] not in used)
         return first[:24]
-    return []
+    return None  # No explicit scope; an empty list means a requested scope had no match.
 
 
 def _topic_terms(query):
@@ -999,7 +999,9 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
             WHERE status='approved' AND reviewed=1 AND excerpts>0""").fetchall()
         doc_ids = {r["sha256"] for r in approved}
         scoped = _vehicle_scope(query, approved, original)
-        scope_ids = [r[1] for r in scoped]
+        if scoped is not None and not scoped:
+            return []  # A requested platform or manual type had no approved match.
+        scope_ids = [r[1] for r in scoped or ()]
         if (requested_model_years(query)
                 or re.search(r"\bhd[\s_-]*\d+\b", query.lower())
                 or "shop manual" in query.lower()
