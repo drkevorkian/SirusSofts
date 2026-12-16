@@ -1098,7 +1098,13 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
                     and not re.search(r"table of contents|\\.{4,}",str(ref["text"]).lower()))
             ) >= 4:
                 break
-        ranked = sorted(valid.values(), key=lambda item:(item[0], item[1]["filename"],item[1]["page"]))
+        # A scoped contents page is navigation, not procedure evidence.
+        # Prefer matching body excerpts even when they hit a later FTS pass.
+        ranked = sorted(valid.values(), key=lambda item: (
+            bool(scoped and re.search(r"\btable of contents\b|\bcontents\b[\s.]*\n|\.{4,}\s*\d+\b",
+                                      item[1]["text"], re.I)),
+            item[0], item[1]["filename"], item[1]["page"],
+        ))
         results, per_document, seen_page = [], {}, set()
         if len(requested_model_years(query)) > 1:
             for year in sorted(requested_model_years(query)):

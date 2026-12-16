@@ -1432,6 +1432,21 @@ class ManualRagTests(unittest.TestCase):
         self.assertIn("Drawer handle inspection overview.", context[0]["content"])
         self.assertNotIn("No APPROVED matching excerpts were retrieved for MY27", context[0]["content"])
 
+    def test_scoped_contents_page_does_not_outrank_actual_inspection_excerpt(self):
+        sha = "a"*64
+        self.add(sha, "Cabinet Service Manual.pdf", "approved", 1,
+                 "Table of contents\nCabinet drawer handle inspection ........ 23", page=2)
+        con = ingest.connect(self.disk)
+        try:
+            con.execute("INSERT INTO excerpts(sha256,page,part,text) VALUES (?,?,?,?)",
+                        (sha, 23, 1, "To inspect the drawer handle, look for loose fasteners."))
+        finally:
+            con.close()
+        rag.sync(self.source, self.index)
+        refs = rag.retrieve("Cabinet service manual drawer handle inspection",
+                            self.source, self.index, limit=1)
+        self.assertEqual([r["page"] for r in refs], [23])
+
     def test_manual_guard_no_manual_context_unchanged(self):
         response="A general explanation of how to inspect a device."
         self.assertEqual(rag.guard_manual_answer(
