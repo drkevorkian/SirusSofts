@@ -606,6 +606,17 @@ class ManualRagTests(unittest.TestCase):
                             self.source, self.index)
         self.assertEqual({row["sha256"] for row in refs}, {bulletin})
 
+    def test_excluded_vehicle_does_not_replace_requested_platform(self):
+        commander, defender = "a"*64, "b"*64
+        self.add(commander, "MY27 Commander Shop Manual.pdf", "approved", 1,
+                 "Primary clutch removal.", page=3)
+        self.add(defender, "MY27 Defender Shop Manual.pdf", "approved", 1,
+                 "Primary clutch removal.", page=8)
+        rag.sync(self.source, self.index)
+        refs = rag.retrieve("2027 Commander shop manual primary clutch removal; do not substitute Defender",
+                            self.source, self.index)
+        self.assertEqual({row["sha256"] for row in refs}, {commander})
+
     def test_2027_hd11_shop_procedure_not_wiring_or_contents(self):
         shop = "1" * 64
         wiring = "2" * 64

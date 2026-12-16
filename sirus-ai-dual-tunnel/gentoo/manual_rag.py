@@ -761,12 +761,13 @@ def _vehicle_scope(query, approved, source_db=None):
     excludes_wiring = _negated_document_mention(query_l, wiring_pattern)
     asks_shop = bool(re.search(SHOP_MANUAL_PATTERN,query_l)) and not excludes_shop
     asks_wiring = bool(re.search(wiring_pattern,query_l)) and not excludes_wiring
+    platform_query = _positive_variant_question(query_l)
     platform = ""
-    if "defender" in query_l or "traxter" in query_l:
+    if "defender" in platform_query or "traxter" in platform_query:
         platform = "defender"
-    elif "commander" in query_l:
+    elif "commander" in platform_query:
         platform = "commander"
-    elif "maverick" in query_l or re.search(r"\bmav\b", query_l):
+    elif "maverick" in platform_query or re.search(r"\bmav\b", platform_query):
         platform = "maverick"
 
     qualified = []
