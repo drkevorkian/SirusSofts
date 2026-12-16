@@ -1251,6 +1251,13 @@ _LABELLED_PAGE_CITATION = re.compile(
 )
 
 
+_CITATION_START = re.compile(r"\[M\d+", re.I)
+_COMPLETE_CITATION = re.compile(
+    r"\[M([0-9]+)\s*(?:[,;:]\s*"+_PAGE_PREFIX+"("+_PAGE_LIST+r"))?\s*\]",
+    re.I,
+)
+
+
 def _manual_context(messages):
     return next((m.get("content", "") for m in messages
                  if m.get("role") == "system"
@@ -1322,9 +1329,12 @@ def guard_manual_answer(answer, messages):
     blocks = _MANUAL_BLOCK.findall(context)
     references = {number: int(page) for _, number, page, _ in blocks}
     retrieved_pages = set(references.values())
-    citation_ids = re.findall(r"\[M(\d+)\b", answer, re.I)
+    citation_starts = list(_CITATION_START.finditer(answer))
+    citations = [_COMPLETE_CITATION.match(answer, hit.start()) for hit in citation_starts]
+    citation_ids = [citation.group(1) for citation in citations if citation is not None]
     unverified = (
         SOURCE_START in answer or SOURCE_END in answer
+        or any(citation is None for citation in citations)
         or any(number not in references for number in citation_ids)
         or any(not _supported_pages(page_list, retrieved_pages)
                for page_list in _PAGE_CITATION.findall(answer))

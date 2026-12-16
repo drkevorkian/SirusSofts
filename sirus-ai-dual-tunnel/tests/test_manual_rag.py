@@ -1079,6 +1079,21 @@ class ManualRagTests(unittest.TestCase):
         valid="R.A.V.E. exhaust valve overview [M1, pg. 96]."
         self.assertEqual(rag.guard_manual_answer(valid,context),valid)
 
+    def test_manual_guard_requires_complete_citation_syntax(self):
+        sha="a"*64
+        self.add(sha,"SKI-DOO 2026 SUMMIT (850 E-TEC Gen5) - Shop Manual.pdf",
+                 "approved",1,"R.A.V.E. exhaust valve inspection overview.",page=96)
+        rag.sync(self.source,self.index)
+        q="MY26 Summit 850 R.A.V.E. inspection from the service manual"
+        context=rag.augment([{"role":"user","content":q}],q,self.source,self.index)
+        for cite in ("[M1","[M1 unfinished]","[M1, pg. 96.5]","[M1, pg. 96","[M1, pg. 96/97]"):
+            with self.subTest(cite=cite):
+                self.assertIn("withheld",rag.guard_manual_answer("Inspect valves "+cite,context))
+        for cite in ("[M1]","[M1, pg. 96]","[M1] PDF page 96"):
+            with self.subTest(cite=cite):
+                answer="R.A.V.E. exhaust valve inspection overview "+cite
+                self.assertEqual(rag.guard_manual_answer(answer,context),answer)
+
     def test_manual_guard_no_manual_context_unchanged(self):
         response="A general explanation of how to inspect a device."
         self.assertEqual(rag.guard_manual_answer(
