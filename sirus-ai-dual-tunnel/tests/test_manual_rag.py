@@ -584,6 +584,17 @@ class ManualRagTests(unittest.TestCase):
         self.assertTrue(rag.retrieve("gearbox torque",self.source,self.index))
         self.assertFalse(rag.retrieve("nitrogen reactor physics",self.source,self.index))
 
+    def test_defender_engine_must_be_an_exact_title_token(self):
+        self.add("a"*64, "MY27 Defender HD9 XHD11 Shop Manual.pdf", "approved", 1,
+                 "Oil drain bolt torque is 77 Nm.", page=4)
+        self.add("b"*64, "MY27 Defender HD-11 Shop Manual.pdf", "approved", 1,
+                 "Oil drain bolt torque is 22 Nm.", page=5)
+        rag.sync(self.source, self.index)
+        passages = rag.retrieve("2027 Defender HD11 shop manual oil drain bolt torque",
+                                self.source, self.index)
+        self.assertEqual({row["filename"] for row in passages},
+                         {"MY27 Defender HD-11 Shop Manual.pdf"})
+
     def test_2027_hd11_shop_procedure_not_wiring_or_contents(self):
         shop = "1" * 64
         wiring = "2" * 64

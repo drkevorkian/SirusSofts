@@ -774,7 +774,7 @@ def _vehicle_scope(query, approved, source_db=None):
     browse_wiring = _broad_wiring_lookup(query)
     for row in approved:
         title = str(row["filename"]).lower().replace("_", " ").replace("-", " ")
-        compact = re.sub(r"[\s_-]+", "", title)
+        named_engines = {"hd" + engine for engine in re.findall(r"\bhd\s*(\d{1,2})\b", title)}
         if years and not (model_years(str(row["filename"])) & years):
             continue
         if not _snowmobile_title_match(query, str(row["filename"])):
@@ -782,14 +782,13 @@ def _vehicle_scope(query, approved, source_db=None):
         if not _snowmobile_engine_match(query, str(row["filename"])):
             continue
         engine_unverified = False
-        if model_id and model_id not in compact:
+        if model_id and model_id not in named_engines:
             # BRP wiring document titles often state only year/platform,
             # e.g. "SSV 2026 DEFENDER - Wiring Diagram", while their
             # corresponding shop manual titles explicitly name engines.
             # For broad catalog BROWSING only, permit such documents as
             # unverified candidates. Explicitly named other HD engines
             # are never substitutes.
-            named_engines = re.findall(r"\bhd\s*(\d{1,2})\b", title)
             engine_unverified = bool(
                 browse_wiring and asks_wiring and years and
                 title.lstrip().startswith("ssv ") and not named_engines
