@@ -945,6 +945,24 @@ def _page_rank(row, query, stage):
     return score
 
 
+def _excerpt_search_text(text):
+    """Fold Latin accents for search while retaining original character offsets."""
+    if text.isascii():
+        return text.lower(), range(len(text))
+    chars, offsets = [], []
+    latin_base = False
+    for offset, char in enumerate(text):
+        for unit in unicodedata.normalize("NFD", char.lower()):
+            if unicodedata.combining(unit):
+                if latin_base:
+                    continue
+            else:
+                latin_base = "a" <= unit <= "z"
+            chars.append(unit)
+            offsets.append(offset)
+    return "".join(chars), offsets
+
+
 def _matched_excerpt(text, query, max_chars=1150):
     """Return a window containing the matching instructions, not page preface."""
     if len(text) <= max_chars:
@@ -962,14 +980,17 @@ def _matched_excerpt(text, query, max_chars=1150):
     else:
         anchors = []
     anchors.extend(t for t in terms if t not in anchors)
+    searchable, offsets = _excerpt_search_text(text)
+    terms = [_excerpt_search_text(t)[0] for t in terms]
     positions = {0}
     for term in anchors[:10]:
-        for match in list(re.finditer(re.escape(term), text, re.I))[:80]:
-            positions.add(max(0, match.start() - 200))
+        key = _excerpt_search_text(term)[0]
+        for match in list(re.finditer(re.escape(key), searchable))[:80]:
+            positions.add(max(0, offsets[match.start()] - 200))
     best = (float("-inf"), 0)
     for offset in positions:
         offset = min(offset, len(text)-max_chars)
-        window = text[offset:offset+max_chars].lower()
+        window, _ = _excerpt_search_text(text[offset:offset+max_chars])
         score = sum(min(window.count(t),5) * (5 if t in ("clutch","removal") else 2) for t in terms)
         if broad_wiring and _wiring_text_evidence(window):
             score += 12

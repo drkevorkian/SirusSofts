@@ -1508,6 +1508,18 @@ class ManualRagTests(unittest.TestCase):
                             self.source, self.index, limit=1)
         self.assertEqual([r["page"] for r in refs], [41])
 
+    def test_unaccented_query_keeps_matching_accented_passage(self):
+        sha = "a"*64
+        target = "Étagère réglable, repère 813."
+        self.add(sha, "Fixture Cabinet Service Manual.pdf", "approved", 1,
+                 "Fixture introduction. " * 85 + target + " Fixture appendix." * 120,
+                 page=8)
+        rag.sync(self.source, self.index)
+        q = "etagere"
+        self.assertEqual([r["page"] for r in rag.retrieve(q, self.source, self.index)], [8])
+        context = rag.augment([{"role":"user","content":q}], q, self.source, self.index)
+        self.assertIn(target, context[0]["content"])
+
     def test_manual_guard_no_manual_context_unchanged(self):
         response="A general explanation of how to inspect a device."
         self.assertEqual(rag.guard_manual_answer(
