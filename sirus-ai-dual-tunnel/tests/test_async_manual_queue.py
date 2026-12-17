@@ -1,4 +1,5 @@
 """Regression: approved manual lookup runs after the HTTP job is queued."""
+from contextlib import closing
 import json
 import sqlite3
 import sys
@@ -65,7 +66,7 @@ class AsyncManualQueueTests(unittest.TestCase):
             status, response = self.submit()
         self.assertEqual(status, 202)
         job = response["job_id"]
-        with sqlite3.connect(self.db) as con:
+        with closing(sqlite3.connect(self.db)) as con, con:
             stored = con.execute(
                 "SELECT state, use_manuals, manual_query, messages "
                 "FROM jobs WHERE id=?", (job,)).fetchone()
@@ -87,7 +88,7 @@ class AsyncManualQueueTests(unittest.TestCase):
             self.assertTrue(self.engine.run_one())
         retrieve.assert_called_once()
         self.assertEqual(chat.call_args.args[1][0]["role"], "system")
-        with sqlite3.connect(self.db) as con:
+        with closing(sqlite3.connect(self.db)) as con, con:
             state = con.execute("SELECT state FROM jobs WHERE id=?", (job,)).fetchone()[0]
         self.assertEqual(state, "completed")
 
@@ -140,14 +141,14 @@ class AsyncManualQueueTests(unittest.TestCase):
             with self.subTest(kwargs=list(kwargs)):
                 status, _ = self.submit(**kwargs)
                 self.assertEqual(status, 400)
-        with sqlite3.connect(self.db) as con:
+        with closing(sqlite3.connect(self.db)) as con, con:
             total = con.execute("SELECT count(*) FROM jobs").fetchone()[0]
         self.assertEqual(total, 0)
 
     def test_legacy_queue_migrates_without_losing_jobs(self):
         legacy = str(Path(self.directory.name) / "legacy.sqlite3")
         old_id = "f" * 32
-        with sqlite3.connect(legacy) as con:
+        with closing(sqlite3.connect(legacy)) as con, con:
             con.execute("""CREATE TABLE jobs (
                 id TEXT PRIMARY KEY, messages TEXT NOT NULL, target TEXT NOT NULL,
                 state TEXT NOT NULL, created REAL NOT NULL, worker TEXT DEFAULT '',
@@ -160,7 +161,7 @@ class AsyncManualQueueTests(unittest.TestCase):
                 (old_id, '[{"role":"user","content":"Earlier question"}]',
                  "auto", "queued", 1.0))
         ai.init_db(legacy)
-        with sqlite3.connect(legacy) as con:
+        with closing(sqlite3.connect(legacy)) as con, con:
             prior = con.execute(
                 "SELECT state,use_manuals,manual_query FROM jobs WHERE id=?",
                 (old_id,)).fetchone()
@@ -172,7 +173,7 @@ class AsyncManualQueueTests(unittest.TestCase):
         with mock.patch.object(ai, "augment_manuals",
                                side_effect=ai.RetrievalUnavailable("Private path")):
             self.assertTrue(self.engine.run_one())
-        with sqlite3.connect(self.db) as con:
+        with closing(sqlite3.connect(self.db)) as con, con:
             state = con.execute("SELECT state FROM jobs WHERE id=?",
                                 (response["job_id"],)).fetchone()[0]
         self.assertEqual(state, "error")
