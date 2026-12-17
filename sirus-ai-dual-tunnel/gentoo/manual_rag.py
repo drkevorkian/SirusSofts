@@ -15,6 +15,7 @@ from pathlib import Path
 import os
 import re
 import sqlite3
+import unicodedata
 import shutil
 import stat
 import threading
@@ -29,7 +30,7 @@ STOP = set(("what which when where who why how this that these those them "
             "about could would should from into have with your each tell "
             "please show give detail details manual manuals "
             "explain find information").split())
-TERMS = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{1,30}")
+TERMS = re.compile(r"[^\W_][\w-]{1,30}")
 MAX_CONTEXT = 6200
 
 
@@ -581,7 +582,7 @@ def _rave_evidence(text):
 def keywords(text):
     found = []
     normalized = re.sub(r"\br\s*\.\s*a\s*\.\s*v\s*\.\s*e\s*\.?", "rave", text[:4000], flags=re.I)
-    for word in TERMS.findall(normalized.lower()):
+    for word in TERMS.findall(unicodedata.normalize("NFC", normalized.lower())):
         if len(word) < 3 or word in STOP or word in found:
             continue
         found.append(word)

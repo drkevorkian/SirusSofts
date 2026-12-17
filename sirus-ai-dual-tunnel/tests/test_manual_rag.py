@@ -1467,6 +1467,16 @@ class ManualRagTests(unittest.TestCase):
         self.assertEqual(rag.guard_manual_answer(valid, context), valid)
         self.assertIn("withheld", rag.guard_manual_answer(wrong, context))
 
+    def test_accented_furniture_term_reaches_unicode_fts(self):
+        sha = "a"*64
+        self.add(sha, "Fixture Cabinet Service Manual.pdf", "approved", 1,
+                 "Étagère réglable. Inspecter les taquets.", page=8)
+        rag.sync(self.source, self.index)
+        for q in ("étagère", "e\u0301tage\u0300re"):
+            with self.subTest(query=q):
+                refs = rag.retrieve(q, self.source, self.index)
+                self.assertEqual([(r["sha256"], r["page"]) for r in refs], [(sha, 8)])
+
     def test_manual_guard_no_manual_context_unchanged(self):
         response="A general explanation of how to inspect a device."
         self.assertEqual(rag.guard_manual_answer(
