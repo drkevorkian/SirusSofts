@@ -1325,7 +1325,7 @@ _PAGE_ITEM = r"[0-9]+(?:\s*(?:[-–—]|\bto\b)\s*[0-9]+)?"
 _PAGE_LIST = _PAGE_ITEM + r"(?:\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)"+_PAGE_ITEM+r")*\b"
 _PAGE_CITATION = re.compile(_PAGE_PREFIX+r"("+_PAGE_LIST+r")", re.I)
 _LABELLED_PAGE_CITATION = re.compile(
-    r"\bM([0-9]+)\s*\]?\s*(?:[,;:]\s*)?\(?\s*"+_PAGE_PREFIX+r"("+_PAGE_LIST+r")",
+    r"\bM([0-9]+)\s*\]?\s*(?:[,;:]\s*)?\(?\s*(?:on\s+)?"+_PAGE_PREFIX+r"("+_PAGE_LIST+r")",
     re.I,
 )
 

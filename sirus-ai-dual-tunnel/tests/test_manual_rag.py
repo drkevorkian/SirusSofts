@@ -1447,6 +1447,26 @@ class ManualRagTests(unittest.TestCase):
                             self.source, self.index, limit=1)
         self.assertEqual([r["page"] for r in refs], [23])
 
+    def test_manual_guard_binds_on_page_citation_to_its_label(self):
+        sha = "a"*64
+        self.add(sha, "Fixture Cabinet Service Manual.pdf", "approved", 1,
+                 "Drawer handle inspection overview.", page=8)
+        con = ingest.connect(self.disk)
+        try:
+            con.execute("INSERT INTO excerpts(sha256,page,part,text) VALUES (?,?,?,?)",
+                        (sha, 12, 1, "Drawer handle inspection, alternate cover."))
+        finally:
+            con.close()
+        rag.sync(self.source, self.index)
+        q = "Drawer handle inspection from the cabinet service manual"
+        context = rag.augment([{"role":"user","content":q}], q, self.source, self.index)
+        labels = {int(page): label for _, label, page, _ in rag._MANUAL_BLOCK.findall(context[0]["content"])}
+        self.assertEqual(set(labels), {8, 12})
+        valid = f"Inspect the handle as shown in [M{labels[8]}] on PDF page 8."
+        wrong = f"Inspect the handle as shown in [M{labels[8]}] on PDF page 12."
+        self.assertEqual(rag.guard_manual_answer(valid, context), valid)
+        self.assertIn("withheld", rag.guard_manual_answer(wrong, context))
+
     def test_manual_guard_no_manual_context_unchanged(self):
         response="A general explanation of how to inspect a device."
         self.assertEqual(rag.guard_manual_answer(
