@@ -28,7 +28,7 @@ SOURCE = Path("/srv/sirussofts/storage/databases/pdf_ingest.sqlite3")
 INDEX = Path("/srv/sirussofts/storage/rag/manual_fts.sqlite3")
 INDEX_SELECTION = Path("/etc/sirus-ai-dual/manual-index-revision")
 STOP = set(("what which when where who why how this that these those them "
-            "about could would should from into have with your each tell "
+            "about could would should from into have with your each tell the "
             "please show give detail details manual manuals "
             "explain find information").split())
 TERMS = re.compile(r"[^\W_][\w-]{1,30}")
@@ -890,6 +890,14 @@ def _topic_terms(query):
 
 def _fts_passes(query, scoped):
     terms = _topic_terms(query)
+    if (scoped and len(requested_model_years(query)) == 1
+            and re.search(SHOP_MANUAL_PATTERN, query, re.I)
+            and not _negated_document_mention(query, SHOP_MANUAL_PATTERN)
+            and (_summit_requested(query) or re.search(r"\bski[\s_-]*doo\b", query, re.I))
+            and re.search(r"\bplastic on the (?:railing|slide rails?)\b", query, re.I)):
+        # Resolve this workshop shorthand only for a qualified snowmobile.
+        # Keep the already-selected service documents and exact model year.
+        return ['body : ("slider shoe" OR "slider shoes" OR "hyfax")']
     if _rave_requested(query):
         # FTS5 splits R.A.V.E. into four tokens; match that phrase too.
         return ['body : ("r a v e" OR "rave" OR "e rave" OR '

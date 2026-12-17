@@ -1521,6 +1521,26 @@ class ManualRagTests(unittest.TestCase):
         context = rag.augment([{"role":"user","content":q}], q, self.source, self.index)
         self.assertIn(target, context[0]["content"])
 
+    def test_qualified_slide_rail_wording_finds_only_component_evidence(self):
+        title = "2026 Ski-Doo Summit 850 Shop Manual.pdf"
+        self.add("a"*64, title, "approved", 1,
+                 "Inspect the slider shoe (hyfax).", page=12)
+        self.add("b"*64, title, "approved", 1,
+                 "Check the ski carbides and steering.", page=23)
+        self.add("c"*64, title.replace("2026", "2025"), "approved", 1,
+                 "Plastic on the railing, slider shoe and hyfax.", page=24)
+        self.add("d"*64, title.replace("Shop Manual", "Operator Guide"), "approved", 1,
+                 "Plastic on the railing, slider shoe and hyfax.", page=25)
+        rag.sync(self.source, self.index)
+        prompt = "2026 Ski-Doo Summit 850 shop manual: plastic on the railing"
+        def locations(query):
+            return [(row["sha256"], row["page"]) for row in
+                    rag.retrieve(query, self.source, self.index)]
+        self.assertEqual(locations(prompt), [("a"*64, 12)])
+        self.assertEqual(locations(prompt.replace("2026", "2027")), [])
+        self.assertFalse(any("hyfax" in expr for expr in
+                             rag._fts_passes("plastic on the railing", False)))
+
     def test_source_boilerplate_does_not_exhaust_topic_term_budget(self):
         sha = "a"*64
         self.add(sha, "Fixture Cabinet Service Manual.pdf", "approved", 1,
