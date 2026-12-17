@@ -16,6 +16,7 @@ import os
 import re
 import sqlite3
 import unicodedata
+from itertools import islice
 import shutil
 import stat
 import threading
@@ -579,14 +580,18 @@ def _rave_evidence(text):
         r"|\bexhaust[\s-]+(?:power[\s-]+)?valves?\b", text, re.I))
 
 
-def keywords(text):
-    found = []
+def _keyword_candidates(text):
+    found = set()
     normalized = re.sub(r"\br\s*\.\s*a\s*\.\s*v\s*\.\s*e\s*\.?", "rave", text[:4000], flags=re.I)
     for word in TERMS.findall(unicodedata.normalize("NFC", normalized.lower())):
         if len(word) < 3 or word in STOP or word in found:
             continue
-        found.append(word)
-    return found[:14]
+        found.add(word)
+        yield word
+
+
+def keywords(text):
+    return list(islice(_keyword_candidates(text), 14))
 
 
 def _negated_document_mention(query, pattern):
@@ -878,8 +883,9 @@ def _topic_terms(query):
         skip |= {"wire", "wiring", "diagram", "diagrams", "electrical",
                  "schematic", "schematics", "circuit", "circuits",
                  "drawing", "drawings", "print", "prints"}
-    return [word for word in keywords(query) if word not in skip
-            and not re.fullmatch(r"20\d\d|my(?:20)?\d{2}|hd[-_]?\d{1,2}", word)]
+    eligible = (word for word in _keyword_candidates(query) if word not in skip
+                and not re.fullmatch(r"20\d\d|my(?:20)?\d{2}|hd[-_]?\d{1,2}", word))
+    return list(islice(eligible, 14))
 
 
 def _fts_passes(query, scoped):

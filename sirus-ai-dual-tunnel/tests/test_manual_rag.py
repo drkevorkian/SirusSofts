@@ -1520,6 +1520,17 @@ class ManualRagTests(unittest.TestCase):
         context = rag.augment([{"role":"user","content":q}], q, self.source, self.index)
         self.assertIn(target, context[0]["content"])
 
+    def test_source_boilerplate_does_not_exhaust_topic_term_budget(self):
+        sha = "a"*64
+        self.add(sha, "Fixture Cabinet Service Manual.pdf", "approved", 1,
+                 "Hinge inspection overview.", page=8)
+        rag.sync(self.source, self.index)
+        question = ("From the cabinet service manual, identify the exact source name, title, "
+                    "page numbers, model year, and missing steps. Do not substitute a "
+                    "different manual. What does it say about the hinge?")
+        refs = rag.retrieve(question, self.source, self.index)
+        self.assertEqual([(r["sha256"], r["page"]) for r in refs], [(sha, 8)])
+
     def test_manual_guard_no_manual_context_unchanged(self):
         response="A general explanation of how to inspect a device."
         self.assertEqual(rag.guard_manual_answer(
