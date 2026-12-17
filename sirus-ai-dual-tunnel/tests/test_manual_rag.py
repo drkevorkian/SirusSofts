@@ -1,4 +1,5 @@
 """Offline RAG: only approved manuals, exact source pages, revocations, FTS sync."""
+from contextlib import closing
 import importlib.util
 import os
 from pathlib import Path
@@ -172,7 +173,7 @@ class ManualRagTests(unittest.TestCase):
         self.add("a"*64, "First Fixture.pdf", "approved", 1, "First fixture.")
         self.add("b"*64, "Second Fixture.pdf", "approved", 1, "Second fixture.")
         rag.sync(self.source, self.index)
-        with sqlite3.connect(self.index) as con:
+        with closing(sqlite3.connect(self.index)) as con, con:
             rowid = con.execute("SELECT rowid FROM indexed_parts WHERE sha256=?",
                                 ("b"*64,)).fetchone()[0]
             con.execute("DELETE FROM manual_fts WHERE rowid=?", (rowid,))
@@ -183,7 +184,7 @@ class ManualRagTests(unittest.TestCase):
     def test_verify_staged_index_rejects_wrong_source_page_with_equal_counts(self):
         self.add("a"*64, "Fixture.pdf", "approved", 1, "Synthetic fixture.", page=5)
         rag.sync(self.source, self.index)
-        with sqlite3.connect(self.index) as con:
+        with closing(sqlite3.connect(self.index)) as con, con:
             con.execute("UPDATE indexed_parts SET page=6")
         with self.assertRaisesRegex(rag.RetrievalUnavailable, "excerpt coverage"):
             rag.verify_staged_index(self.source, self.index)
@@ -193,7 +194,7 @@ class ManualRagTests(unittest.TestCase):
         rag.sync(self.source, self.index)
         self.assertEqual(rag.verify_staged_index(self.source, self.index),
                          {"approved_documents": 1, "indexed_parts": 1})
-        with sqlite3.connect(self.index) as con:
+        with closing(sqlite3.connect(self.index)) as con, con:
             con.execute("UPDATE manual_fts SET body=?", ("Different fixture.",))
         with self.assertRaisesRegex(rag.RetrievalUnavailable, "excerpt coverage"):
             rag.verify_staged_index(self.source, self.index)
@@ -203,7 +204,7 @@ class ManualRagTests(unittest.TestCase):
         rag.sync(self.source, self.index)
         self.assertEqual(rag.verify_staged_index(self.source, self.index),
                          {"approved_documents": 1, "indexed_parts": 1})
-        with sqlite3.connect(self.index) as con:
+        with closing(sqlite3.connect(self.index)) as con, con:
             con.execute("UPDATE manual_fts SET filename=?", ("Other fixture.pdf",))
         with self.assertRaisesRegex(rag.RetrievalUnavailable, "excerpt coverage"):
             rag.verify_staged_index(self.source, self.index)
@@ -593,7 +594,7 @@ class ManualRagTests(unittest.TestCase):
         for sha,title,query,body in candidates:
             with self.subTest(query=query):
                 self.add(sha,title,"approved",1,body,page=30)
-                with sqlite3.connect(self.source) as db:
+                with closing(sqlite3.connect(self.source)) as db, db:
                     db.execute("INSERT INTO excerpts(sha256,page,part,text) VALUES (?,31,1,?)",
                                (sha,body+" junction"*50))
                     db.execute("UPDATE documents SET excerpts=2 WHERE sha256=?",(sha,))
@@ -603,7 +604,7 @@ class ManualRagTests(unittest.TestCase):
                 def change_after_validation(row,*args):
                     result=rank(row,*args)
                     if row["sha256"]==sha and row["page"]==31 and not fired:
-                        with sqlite3.connect(self.source) as db:
+                        with closing(sqlite3.connect(self.source)) as db, db:
                             db.execute("UPDATE excerpts SET text=? WHERE sha256=? AND page=31",
                                        ("Stale replacement",sha))
                         fired.append(True)
@@ -612,14 +613,14 @@ class ManualRagTests(unittest.TestCase):
                     refs=rag.retrieve(query,self.source,self.index)
                 self.assertTrue(fired)
                 self.assertEqual([r["page"] for r in refs],[30])
-                with sqlite3.connect(self.source) as db:
+                with closing(sqlite3.connect(self.source)) as db, db:
                     db.execute("UPDATE excerpts SET text=? WHERE sha256=? AND page=31",
                                (body+" junction"*50,sha))
                 fired.clear()
                 def revoke_after_validation(row,*args):
                     result=rank(row,*args)
                     if row["sha256"]==sha and not fired:
-                        with sqlite3.connect(self.source) as db:
+                        with closing(sqlite3.connect(self.source)) as db, db:
                             db.execute("UPDATE documents SET status='ready' WHERE sha256=?",(sha,))
                         fired.append(True)
                     return result
@@ -796,12 +797,12 @@ class ManualRagTests(unittest.TestCase):
                 def change_after_shortlist(*args):
                     shortlisted = original_scope(*args)
                     self.assertEqual(len(shortlisted), 1)
-                    with sqlite3.connect(self.source) as con:
+                    with closing(sqlite3.connect(self.source)) as con, con:
                         con.execute(f"UPDATE documents SET {column}=? WHERE sha256=?",
                                     (value, sha))
                     return shortlisted
 
-                with sqlite3.connect(self.source) as con:
+                with closing(sqlite3.connect(self.source)) as con, con:
                     con.execute("UPDATE documents SET filename=?,excerpts=1,status='approved'",
                                 (title,))
                 self.assertEqual(len(rag.retrieve(query, self.source, self.index)), 1)
@@ -992,7 +993,7 @@ class ManualRagTests(unittest.TestCase):
         pdf="e"*64
         self.add(pdf,"SSV 2026 DEFENDER HD10 Wiring Diagram.pdf",
                  "approved",1,"Generic note about vehicle electronics",page=1)
-        with ingest.connect(self.disk) as db:
+        with closing(ingest.connect(self.disk)) as db, db:
             db.execute("INSERT INTO excerpts VALUES (?,?,?,?)",
                        (pdf,84,1,"WIRING DIAGRAM: accessory connector harness and relay"))
             db.execute("UPDATE documents SET excerpts=2 WHERE sha256=?",(pdf,))
@@ -1115,7 +1116,7 @@ class ManualRagTests(unittest.TestCase):
                                       self.source,self.index),[])
         # A single mention of another engine without an exclusivity
         # statement does not rule out a multi-engine wiring book.
-        with ingest.connect(self.disk) as db:
+        with closing(ingest.connect(self.disk)) as db, db:
             db.execute("UPDATE excerpts SET text=? WHERE sha256=?",
                        ("Electrical wiring diagram: HD11 harness shown here",
                         sha))
