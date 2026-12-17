@@ -917,6 +917,9 @@ def _fts_passes(query, scoped):
     return list(dict.fromkeys(out))
 
 
+_CONTENTS_PAGE = re.compile(r"\btable of contents\b|\bcontents\b[\s.]*\n|\.{4,}\s*\d+\b", re.I)
+
+
 def _page_rank(row, query, stage):
     text = str(row["body"]).lower()
     topic = _topic_terms(query)
@@ -929,7 +932,7 @@ def _page_rank(row, query, stage):
         score -= 14
     if "removal" in topic and re.search(r"\bremove\b|\bdisconnect\b|\bloosen\b|\bwithdraw\b|\bunscrew\b|\bpuller\b", text):
         score -= 6
-    if re.search(r"\btable of contents\b|\bcontents\b[\s.]*\n|\.{4,}\s*\d+\b", text):
+    if _CONTENTS_PAGE.search(text):
         score += 85
     # A one-line TOC entry with a page number is not procedure instructions.
     if len(text.strip()) < 180 and re.search(r"\b(clutch|removal)\b", text) and re.search(r"\bpage\b|\.\.+", text):
@@ -1096,14 +1099,13 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
                 1 for _, ref in valid.values()
                 if ("shop manual" in str(ref["filename"]).lower()
                     and ref["page"] > 20
-                    and not re.search(r"table of contents|\\.{4,}",str(ref["text"]).lower()))
+                    and not _CONTENTS_PAGE.search(ref["text"]))
             ) >= 4:
                 break
         # A scoped contents page is navigation, not procedure evidence.
         # Prefer matching body excerpts even when they hit a later FTS pass.
         ranked = sorted(valid.values(), key=lambda item: (
-            bool(scoped and re.search(r"\btable of contents\b|\bcontents\b[\s.]*\n|\.{4,}\s*\d+\b",
-                                      item[1]["text"], re.I)),
+            bool(scoped and _CONTENTS_PAGE.search(item[1]["text"])),
             item[0], item[1]["filename"], item[1]["page"],
         ))
         results, per_document, seen_page = [], {}, set()

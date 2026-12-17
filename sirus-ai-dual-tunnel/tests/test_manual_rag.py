@@ -1490,6 +1490,24 @@ class ManualRagTests(unittest.TestCase):
                 wrong = f"Inspect the handle [M1]. See {prefix}12."
                 self.assertIn("withheld", rag.guard_manual_answer(wrong, context))
 
+    def test_dotted_contents_do_not_end_scoped_search_early(self):
+        sha = "a"*64
+        locator = "Cabinet drawer handle inspection ........ 41"
+        self.add(sha, "Cabinet Shop Manual.pdf", "approved", 1, locator, page=21)
+        con = ingest.connect(self.disk)
+        try:
+            for page in (22, 23, 24):
+                con.execute("INSERT INTO excerpts(sha256,page,part,text) VALUES (?,?,?,?)",
+                            (sha, page, 1, locator))
+            con.execute("INSERT INTO excerpts(sha256,page,part,text) VALUES (?,?,?,?)",
+                        (sha, 41, 1, "To inspect the drawer handle, look for loose fasteners."))
+        finally:
+            con.close()
+        rag.sync(self.source, self.index)
+        refs = rag.retrieve("Cabinet shop manual drawer handle inspection",
+                            self.source, self.index, limit=1)
+        self.assertEqual([r["page"] for r in refs], [41])
+
     def test_manual_guard_no_manual_context_unchanged(self):
         response="A general explanation of how to inspect a device."
         self.assertEqual(rag.guard_manual_answer(
