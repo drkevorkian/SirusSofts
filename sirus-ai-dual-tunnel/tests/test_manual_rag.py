@@ -1604,6 +1604,27 @@ class ManualRagTests(unittest.TestCase):
 
 
 class ManualContextCautionBudgetTests(unittest.TestCase):
+    def test_marks_retrieved_year_omitted_by_context_budget(self):
+        question = "Compare the hinge instructions for MY25 and MY26 cabinets."
+        references = [
+            dict(filename="Cabinet MY25 manual.pdf", page=8, sha256="a"*64,
+                 text="A cabinet hinge reference. "*90),
+            dict(filename="Cabinet MY26 manual.pdf", page=9, sha256="b"*64,
+                 text="A different cabinet hinge reference. "*8),
+        ]
+        with mock.patch.object(rag, "retrieve", return_value=references):
+            small = rag.augment([{"role":"user","content":question}],
+                                question, max_context=1300)[0]["content"]
+            large = rag.augment([{"role":"user","content":question}],
+                                question, max_context=4000)[0]["content"]
+        self.assertIn("Cabinet MY25 manual.pdf", small)
+        self.assertNotIn("Cabinet MY26 manual.pdf", small)
+        self.assertIn("Context budget omitted excerpts for MY26.", small)
+        self.assertNotIn("No APPROVED matching excerpts", small)
+        self.assertLessEqual(len(small), 1300)
+        self.assertIn("Cabinet MY26 manual.pdf", large)
+        self.assertNotIn("Context budget omitted", large)
+
     def test_caution_preserves_approved_excerpt_and_source_within_budget(self):
         question = "Find the approved repair manual."
         for flags, warnings in (

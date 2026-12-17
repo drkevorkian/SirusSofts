@@ -1278,10 +1278,25 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, m
         context += ("No APPROVED matching manual excerpts were found for this "
                     "exact request. Say that no matching excerpt was retrieved "
                     "and do not invent or cite another model year.\n")
+    def omitted_warning(years):
+        shown = ", ".join("MY"+str(year)[-2:] for year in sorted(years)[:5])
+        return ("Context budget omitted excerpts for " + shown +
+                (" and other requested years" if len(years)>5 else "") +
+                ". Do not substitute another year.\n")
+
+    available_years = requested & coverage
+    # Keep space to explicitly distinguish discovered pages from the
+    # subset of evidence that the model will actually see.
+    reserve = len(omitted_warning(available_years)) if available_years else 0
+    if len(context) + reserve > max_context:
+        reserve = 0  # An already full instruction block cannot hold a warning.
+    header_length = len(context)
+    included_years = set()
+    evidence_budget = max_context - reserve
     for i, ref in enumerate(refs, 1):
         title = str(ref["filename"]).replace("\n"," ").replace("\r"," ")[:140]
         heading = f"\n[M{i}] {title} | PDF page {ref['page']} | SHA256 {ref['sha256']}\n"
-        free = max_context-len(context)-len(heading)-len("[BEGIN MANUAL DATA]\n\n[END MANUAL DATA]\n")-2
+        free = evidence_budget-len(context)-len(heading)-len("[BEGIN MANUAL DATA]\n\n[END MANUAL DATA]\n")-2
         if free<=0:
             break
         if ref.get("reference_only"):
@@ -1339,9 +1354,14 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, m
         for marker in ("[BEGIN MANUAL DATA]", "[END MANUAL DATA]"):
             passage = passage.replace(marker, "［" + marker[1:])
         block = heading+"[BEGIN MANUAL DATA]\n"+passage+"\n[END MANUAL DATA]\n"
-        if len(context)+len(block)>max_context:
+        if len(context)+len(block)>evidence_budget:
             break
         context += block
+        if available_years:
+            included_years.update(model_years(str(ref["filename"])))
+    omitted = available_years-included_years
+    if reserve and omitted:
+        context = context[:header_length]+omitted_warning(omitted)+context[header_length:]
     return [{"role":"system","content":context}, *messages]
 
 
