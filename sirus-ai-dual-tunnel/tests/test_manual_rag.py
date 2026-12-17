@@ -1477,6 +1477,19 @@ class ManualRagTests(unittest.TestCase):
                 refs = rag.retrieve(q, self.source, self.index)
                 self.assertEqual([(r["sha256"], r["page"]) for r in refs], [(sha, 8)])
 
+    def test_compact_page_abbreviations_are_checked(self):
+        self.add("a"*64, "Fixture Cabinet Service Manual.pdf", "approved", 1,
+                 "Drawer handle inspection overview.", page=8)
+        rag.sync(self.source, self.index)
+        q = "Drawer handle inspection from the cabinet service manual"
+        context = rag.augment([{"role":"user","content":q}], q, self.source, self.index)
+        for prefix in ("p.", "pg."):
+            with self.subTest(prefix=prefix):
+                valid = f"Inspect the handle [M1, {prefix}8]."
+                self.assertEqual(rag.guard_manual_answer(valid, context), valid)
+                wrong = f"Inspect the handle [M1]. See {prefix}12."
+                self.assertIn("withheld", rag.guard_manual_answer(wrong, context))
+
     def test_manual_guard_no_manual_context_unchanged(self):
         response="A general explanation of how to inspect a device."
         self.assertEqual(rag.guard_manual_answer(
