@@ -1426,6 +1426,13 @@ def repair_false_no_access(answer, messages):
                _MANUAL_BLOCK.findall(_manual_context(messages))]
     if not sources:
         return answer
+    # Recognize balanced Markdown emphasis around the exact scope phrase
+    # without modifying the answer or removing emphasis from other claims.
+    denial_text = re.sub(
+        r"(?P<emphasis>\*{1,2}|_{1,2})(?P<scope>(?:full|complete|entire)\s+"
+        r"(?:(?:service|shop|repair)\s+)?(?:manual|document|pdf))(?P=emphasis)",
+        r"\g<scope>", answer.lower(),
+    )
     denial = re.search(
         r"\b(?:no (?:matching |relevant |approved )?(?:results|manuals|sources|references)"
         r"(?:\s+(?:were|are)\s+found|\s+found)?\b"
@@ -1440,7 +1447,7 @@ def repair_false_no_access(answer, messages):
         r"i (?:am|was) unable to access (?:the |any |local |approved |specific |service )*manuals?\b|"
         r"i (?:lack|don't have|do not have) the ability to access (?:the |any |local |approved |specific |service )*manuals?\b|"
         r"i (?:can't|cannot) (?:access|view|read) (?:the|any) (?:service )?manual)",
-        answer.lower())
+        denial_text)
     if not denial:
         return answer
     items = "\n".join("* "+s for s in sources[:5])

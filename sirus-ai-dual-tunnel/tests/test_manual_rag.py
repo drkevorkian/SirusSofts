@@ -1559,7 +1559,8 @@ class ManualRagTests(unittest.TestCase):
         question = "From the cabinet service manual, summarize the hinge inspection overview."
         prompt = rag.augment([{"role": "user", "content": question}], question,
                              self.source, self.index)
-        for scope in ("full manual", "complete service manual", "entire PDF"):
+        for scope in ("full manual", "complete service manual", "entire PDF",
+                      "**full manual**", "*complete service manual*", "__entire PDF__"):
             with self.subTest(scope=scope):
                 answer = (f"I don't have access to the {scope}, but the retrieved excerpt "
                           "[M1], PDF page 8, covers hinge inspection.")
@@ -1568,7 +1569,8 @@ class ManualRagTests(unittest.TestCase):
                 unsupported = answer.replace("page 8", "page 9")
                 self.assertIn("withheld", rag.guard_manual_answer(unsupported, prompt))
         for denial in ("I don't have access to any manuals.",
-                       "I don't have access to the full manual. I found no references."):
+                       "I don't have access to the **full manual**. I found no references.",
+                       "I don't have access to **any manuals**."):
             self.assertIn("DID retrieve", rag.repair_false_no_access(denial, prompt))
 
     def test_manual_guard_no_manual_context_unchanged(self):
