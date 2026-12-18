@@ -1552,6 +1552,25 @@ class ManualRagTests(unittest.TestCase):
         refs = rag.retrieve(question, self.source, self.index)
         self.assertEqual([(r["sha256"], r["page"]) for r in refs], [(sha, 8)])
 
+    def test_access_limited_to_approved_excerpt_is_not_a_blanket_denial(self):
+        self.add("f"*64, "Fixture Cabinet Service Manual.pdf", "approved", 1,
+                 "Hinge inspection overview.", page=8)
+        rag.sync(self.source, self.index)
+        question = "From the cabinet service manual, summarize the hinge inspection overview."
+        prompt = rag.augment([{"role": "user", "content": question}], question,
+                             self.source, self.index)
+        for scope in ("full manual", "complete service manual", "entire PDF"):
+            with self.subTest(scope=scope):
+                answer = (f"I don't have access to the {scope}, but the retrieved excerpt "
+                          "[M1], PDF page 8, covers hinge inspection.")
+                self.assertEqual(rag.repair_false_no_access(answer, prompt), answer)
+                self.assertEqual(rag.guard_manual_answer(answer, prompt), answer)
+                unsupported = answer.replace("page 8", "page 9")
+                self.assertIn("withheld", rag.guard_manual_answer(unsupported, prompt))
+        for denial in ("I don't have access to any manuals.",
+                       "I don't have access to the full manual. I found no references."):
+            self.assertIn("DID retrieve", rag.repair_false_no_access(denial, prompt))
+
     def test_manual_guard_no_manual_context_unchanged(self):
         response="A general explanation of how to inspect a device."
         self.assertEqual(rag.guard_manual_answer(

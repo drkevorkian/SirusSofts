@@ -1431,7 +1431,10 @@ def repair_false_no_access(answer, messages):
         r"(?:\s+(?:were|are)\s+found|\s+found)?\b"
         r"|(?:found|retrieved)\s+(?:no|zero)\s+(?:results|manuals|sources|references)\b"
         r"|i (?:don't|do not|cannot|can't|lack|haven't got|have no) "
-        r"(?:have )?(?:access|the (?:specific )?(?:manual|document))|"
+        # An explicit limitation to excerpts is consistent with retrieval.
+        r"(?:have )?(?:access\b(?!\s+to\s+the\s+(?:full|complete|entire)\s+"
+        r"(?:(?:service|shop|repair)\s+)?(?:manual|document|pdf)\b)"
+        r"|the (?:specific )?(?:manual|document))|"
         r"i (?:am not|was not) able to access|"
         r"i (?:don't|do not) have (?:direct|any) access to (?:the |any |local |approved |specific |service )*manuals?\b|"
         r"i (?:am|was) unable to access (?:the |any |local |approved |specific |service )*manuals?\b|"
