@@ -78,6 +78,10 @@ ai_assert(count(iterator_to_array(cms_ai_export_records($db,'knowledge')))===0,'
 $_SESSION=['cms_admin_id'=>1,'cms_username'=>'tester'];
 ob_start();cms_ai_page($db);$html=(string)ob_get_clean();
 ai_assert(str_contains($html,'AI Knowledge &amp; Training'),'admin renders');
+ai_assert(str_contains($html,'value="publish_knowledge">Send Knowledge to Jarvis') &&
+    !str_contains($html,'value="export_knowledge"') &&
+    str_contains($html,'value="export_train"') && str_contains($html,'value="export_eval"'),
+    'Jarvis publish replaces the RAG button only');
 ai_assert(str_contains($html,'Continuous learning readiness'),'learning UI rendered');
 ai_assert(str_contains($html,'No automatic model-weight training is active'),'status is explicit');
 foreach(['continuous','evidence','procedures','pdf'] as $panel) {

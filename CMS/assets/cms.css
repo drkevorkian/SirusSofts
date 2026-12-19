@@ -81,15 +81,16 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .inline-link:hover{text-decoration:underline}
 .project-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:17px}
 .project-card{background:linear-gradient(155deg,#15314d,#0e2135 85%);
- border:1px solid var(--stroke);border-radius:var(--radius);min-height:285px;transition:transform .2s,border-color .2s,box-shadow .2s}
+ border:1px solid var(--stroke);border-radius:var(--radius);min-width:0;min-height:285px;transition:transform .2s,border-color .2s,box-shadow .2s}
 .project-card:hover{transform:translateY(-4px);border-color:#548ebd;box-shadow:0 20px 45px rgba(0,0,0,.18)}
-.project-card-link{text-decoration:none;display:flex;flex-direction:column;align-items:flex-start;height:100%;padding:26px}
+.project-card-link{text-decoration:none;display:flex;flex-direction:column;align-items:flex-start;min-width:0;height:100%;padding:26px;overflow-wrap:anywhere}
 .project-icon,.detail-symbol{display:grid;place-items:center;color:var(--accent);
  background:#193c5b;border:1px solid #36668e;border-radius:13px;width:51px;height:51px;font-size:26px;margin-bottom:22px}
 .project-tag{font-size:11px;color:var(--accent);letter-spacing:.2px;font-weight:750}
 .project-tag span{padding:0 4px;color:#547b9c}
 .project-card h3{font-size:23px;line-height:1.25;letter-spacing:-.5px;margin:10px 0 8px}
-.project-card p{font-size:13px;line-height:1.7;color:var(--muted);margin:0 0 27px}
+.project-card .project-summary{max-width:100%;font-size:13px;line-height:1.7;color:var(--muted);margin:0 0 27px;
+ display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden}
 .project-arrow{margin-top:auto;font-size:12px;font-weight:750;color:#a4d6ff}
 .project-arrow span{margin-left:8px}
 .statement{margin-top:90px;padding:52px 57px;border-radius:21px;
@@ -108,9 +109,10 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
  border:1px solid var(--stroke);border-radius:var(--radius);padding:30px}
 .content-panel{max-width:880px;color:#c8d9e8;font-size:16px;line-height:1.85}
 .content-panel h2,.content-panel h3{color:var(--text)}
-.project-detail{position:relative}.detail-symbol{margin:20px 0;font-size:34px;width:69px;height:69px}
+.project-detail{position:relative;overflow-wrap:anywhere}.detail-symbol{margin:20px 0;font-size:34px;width:69px;height:69px}
 .detail-lede{max-width:720px}
 .project-addresses{display:flex;gap:10px;flex-wrap:wrap;margin-top:20px}
+.project-addresses .url-tag{min-width:0;max-width:100%}
 .url-tag{color:#a6d7ff;background:rgba(67,131,195,.1);border:1px solid rgba(87,155,217,.22);border-radius:8px;padding:7px 11px;font:12px/1.5 "Cascadia Code",Consolas,monospace}
 .notice{border:1px solid #487396;background:#14334d;padding:15px;border-radius:10px;font-size:13px;margin-top:20px}
 .back-link{display:inline-block;margin-top:25px}

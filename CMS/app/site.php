@@ -3,9 +3,10 @@ declare(strict_types=1);
 if(!defined('SIRUS_CMS_BOOTSTRAPPED')){http_response_code(404);exit;}
 
 
-/** List every imported repository publicly, but never expose unreviewed draft text. */
+/** List imported repositories; only public GitHub metadata may override CMS summaries. */
 function cms_public_directory_projects(PDO $db): array {
-    $rows=$db->query("SELECT p.*,r.github_id,r.github_private,r.full_name
+    $rows=$db->query("SELECT p.*,r.github_id,r.github_private,r.full_name,
+            CASE WHEN r.github_private=0 THEN r.description ELSE NULL END AS public_github_description
         FROM cms_projects p
         LEFT JOIN cms_github_repositories r ON r.project_id=p.id
         WHERE p.state='published' OR r.github_id IS NOT NULL
@@ -14,11 +15,16 @@ function cms_public_directory_projects(PDO $db): array {
         if($project['github_id']!==null && $project['state']!=='published'){
             // Draft project summaries and bodies are not approved for publication.
             $project['title']=(string)$project['full_name'];
-            $project['summary']='GitHub project listing. Repository source is available only to authorized accounts.';
+            $project['summary']=(int)$project['github_private']===0
+                ?'Imported GitHub project.'
+                :'GitHub project listing. Repository source is available only to authorized accounts.';
             $project['body']='';
             $project['category']='GitHub';
             $project['kind']='page';
         }
+        $description=trim((string)$project['public_github_description']);
+        if($description!=='')$project['summary']=$description;
+        unset($project['public_github_description']);
     }
     unset($project);
     return $rows;
@@ -154,7 +160,7 @@ function cms_project_card(array $project): void {
         <div class="project-icon"><?=cms_esc($project['icon'])?></div>
         <div class="project-tag"><?=cms_esc($project['category'])?> <span>·</span> <?=cms_esc($project['kind']==='app'?'Application':'Project')?></div>
         <h3><?=cms_esc($project['title'])?></h3>
-        <p><?=cms_esc($project['summary'])?></p>
+        <p class="project-summary"><?=cms_esc($project['summary'])?></p>
         <span class="project-arrow">Explore project <span aria-hidden="true">↗</span></span>
       </a>
     </article>

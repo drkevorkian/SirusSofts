@@ -129,6 +129,13 @@ function cms_ai_post(PDO $db,string $action):never {
     if($action==='ai_continuous_export')cms_ai_continuous_export($db,$_POST);
     if($action==='ai_evidence')cms_ai_evidence_post($db,$_POST);
     if($action==='ai_procedure_review')cms_ai_procedures_post($db,$_POST);
+    if($action==='publish_knowledge'){
+        require_once __DIR__.'/ai_knowledge_handoff.php';
+        $count=cms_ai_send_knowledge($db);
+        cms_audit($db,'ai-knowledge-published','records='.$count);
+        cms_flash('Jarvis accepted '.$count.' reviewed references.');
+        cms_go('/admin/ai');
+    }
     if(str_starts_with($action,'export_'))cms_ai_export($db,substr($action,7));
     if(in_array($action,['ai_upload_pdfs','ai_download_pdf','ai_research_settings','ai_export_research_config','ai_import_manual_draft','ai_approve_manual_batch'],true))
         cms_ai_import_post($db,$action);
@@ -351,7 +358,11 @@ function cms_ai_page(PDO $db,?string $error=null):void {
       <p>Curate reviewed sources and verified examples across eight expertise areas, including mechanics, coding, science, and mathematics. This page never sends files to Gentoo, trains weights, or executes remote code.</p>
       <p class="muted">Exports include reviewed items from enabled profiles only. Evaluation questions are withheld from training exports.</p>
       <div class="form-actions">
-        <?php foreach(['knowledge'=>'Knowledge for RAG','train'=>'LoRA training','eval'=>'Held-out evaluation'] as $kind=>$label):?>
+        <form method="post" action="/admin/ai" class="inline-action">
+          <input type="hidden" name="csrf" value="<?=cms_esc(cms_csrf())?>">
+          <button class="btn small" type="submit" name="action" value="publish_knowledge">Send Knowledge to Jarvis</button>
+        </form>
+        <?php foreach(['train'=>'LoRA training','eval'=>'Held-out evaluation'] as $kind=>$label):?>
         <form method="post" action="/admin/ai" class="inline-action">
           <input type="hidden" name="csrf" value="<?=cms_esc(cms_csrf())?>">
           <input type="hidden" name="action" value="export_<?=cms_esc($kind)?>">

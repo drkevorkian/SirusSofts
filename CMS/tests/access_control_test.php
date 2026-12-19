@@ -42,6 +42,28 @@ expect(str_contains($detail,'Sign in to view source'),'Project provides authoriz
 expect(!str_contains($detail,'HIDDEN SOURCE TEXT ABC'),'Public detail cannot contain draft body');
 expect(cms_public_directory_project($db,'secretrepo')!==null,'Imported draft route is listed');
 expect(!cms_can_view_source($db,4242),'Anonymous source access must fail');
+$db->beginTransaction();
+$long=str_repeat('LongUnbrokenGitHubDescription',16).' <fixture> full ending';
+$db->prepare('UPDATE cms_github_repositories SET github_private=0,description=? WHERE github_id=4242')
+    ->execute([$long]);
+$publicProject=cms_public_directory_project($db,'secretrepo');
+expect($publicProject['summary']===$long,'Imported public GitHub description is used verbatim');
+ob_start();cms_project_card($publicProject);$card=(string)ob_get_clean();
+expect(str_contains($card,'class="project-summary"')&&str_contains($card,'&lt;fixture&gt;')
+    &&!str_contains($card,'<fixture>'),'Public card uses its clamped, escaped preview element');
+ob_start();cms_public_project($db,$publicProject);$longDetail=(string)ob_get_clean();
+expect(str_contains($longDetail,cms_esc($long)),'Detail renders the entire escaped description');
+$db->exec("UPDATE cms_github_repositories SET description='Synced edit' WHERE github_id=4242");
+expect(cms_public_directory_project($db,'secretrepo')['summary']==='Synced edit',
+    'A synced GitHub description edit needs no CMS edit');
+$db->exec("UPDATE cms_github_repositories SET description='' WHERE github_id=4242");
+expect(cms_public_directory_project($db,'secretrepo')['summary']==='Imported GitHub project.',
+    'Empty descriptions use a neutral public fallback');
+$db->exec("UPDATE cms_github_repositories SET github_private=1,description='SECRET AFTER VISIBILITY CHANGE' WHERE github_id=4242");
+$privateProject=cms_public_directory_project($db,'secretrepo');
+expect(!str_contains(json_encode($privateProject,JSON_THROW_ON_ERROR),'SECRET AFTER VISIBILITY CHANGE'),
+    'Private description is excluded, not merely hidden in CSS');
+$db->rollBack();
 $db->prepare('INSERT INTO cms_viewers(username,password_hash,created_at)
     VALUES(?,?,?)')->execute(['viewer',password_hash('VeryLongPassword1234',PASSWORD_DEFAULT),$now]);
 $vid=(int)$db->lastInsertId();

@@ -1,0 +1,86 @@
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gentoo"))
+from knowledge import KnowledgeIndex
+from knowledge_handoff import PublishServer, ROUTE, _mac
+from test_knowledge_batch import lines, pack
+
+
+class TestKnowledgeHandoff(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        folder = Path(self.temp.name)
+        self.destination = folder / "knowledge.jsonl"
+        self.previous = lines("previous approved knowledge")
+        self.destination.write_bytes(self.previous)
+        self.key = b"k" * 32
+        key_file = folder / "knowledge-publisher.key"
+        key_file.write_bytes(self.key)
+        key_file.chmod(0o600)
+        self.server = PublishServer(0, self.destination, folder / "nonce.sqlite3", self.key)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.finish)
+
+    def finish(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def test_requires_publisher_permission(self):
+        client = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=4)
+        self.addCleanup(client.close)
+        client.request("POST", ROUTE, b"fixture", {"Content-Type":"application/octet-stream"})
+        self.assertEqual(client.getresponse().status, 403)
+        self.assertEqual(self.destination.read_bytes(), self.previous)
+
+    def test_bad_batch_preserves_prior_file_and_replay_is_rejected(self):
+        good = pack(lines("first", "second"))
+        payload = good[:-len(lines("second"))]
+        timestamp, nonce = str(int(time.time())), "a" * 32
+        digest = hashlib.sha256(payload).hexdigest()
+        headers = {"Content-Type":"application/octet-stream", "X-Jarvis-Time":timestamp,
+                   "X-Jarvis-Nonce":nonce, "X-Jarvis-Batch":digest,
+                   "X-Jarvis-Signature":_mac(self.key,"sirus-knowledge-publish-v1",
+                                             timestamp,nonce,digest,len(payload))}
+        for expected in (422, 409):
+            with self.subTest(expected=expected):
+                client = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=4)
+                try:
+                    client.request("POST", ROUTE, payload, headers)
+                    with client.getresponse() as response:
+                        self.assertEqual(response.status, expected)
+                        response.read()
+                finally:
+                    client.close()
+                self.assertEqual(self.destination.read_bytes(), self.previous)
+
+    @unittest.skipUnless(os.environ.get("SIRUS_PHP_PUBLISH_COMMAND"), "PHP publisher not provided")
+    def test_cms_admin_action_publishes_and_audits(self):
+        env = os.environ | {"SIRUS_KNOWLEDGE_TEST":"1", "SIRUS_CMS_PRIVATE_ROOT":self.temp.name,
+                            "SIRUS_AI_KNOWLEDGE_RELAY_PORT":str(self.server.server_port)}
+        cmd = shlex.split(env["SIRUS_PHP_PUBLISH_COMMAND"])
+        guest = subprocess.run(cmd+["--guest"], env=env, timeout=10, capture_output=True, text=True)
+        self.assertNotEqual(guest.returncode, 0)
+        self.assertEqual(self.destination.read_bytes(), self.previous)
+        result = subprocess.run(cmd, env=env, timeout=12, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(json.loads(result.stdout), {"action":"ai-knowledge-published","reference":"records=1"})
+        records = KnowledgeIndex.from_file(self.destination).records
+        self.assertEqual([rec["text"] for rec in records], ["Torque fixture"])
+
+
+if __name__ == "__main__":
+    unittest.main()

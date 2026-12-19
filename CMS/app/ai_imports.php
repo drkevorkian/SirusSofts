@@ -235,7 +235,7 @@ function cms_ai_approve_manual_batch(PDO $db):never {
         $db->commit();
     }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
     cms_audit($db,'ai-manual-approve',(string)$id);
-    cms_flash('Reviewed manual batch approved. Export Knowledge for RAG to update Gentoo.');
+    cms_flash('Reviewed manual batch approved. Use Send Knowledge to Jarvis when ready to publish.');
     cms_go('/admin/ai');
 }
 
@@ -354,7 +354,7 @@ function cms_ai_import_panel(PDO $db):void {
               <label>Confirmation<input type="text" name="confirm" placeholder="APPROVE MANUAL" required></label>
               <button class="btn small" type="submit">Approve this batch</button>
             </form>
-            <?php else:?>Approved for next knowledge export<?php endif;?>
+            <?php else:?>Approved for the next Jarvis publish<?php endif;?>
           </td></tr>
         <?php endforeach;?></tbody></table></div>
       </div>

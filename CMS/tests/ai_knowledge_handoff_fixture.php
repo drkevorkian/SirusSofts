@@ -1,0 +1,20 @@
+<?php
+declare(strict_types=1);
+// Only an intentionally started CLI fixture may run this file.
+if(PHP_SAPI!=='cli'||getenv('SIRUS_KNOWLEDGE_TEST')!=='1'){http_response_code(404);exit(1);}
+define('SIRUS_CMS_BOOTSTRAPPED',true);
+require_once __DIR__.'/../app/core.php';
+require_once __DIR__.'/../app/ai_training.php';
+$db=new PDO('sqlite::memory:',null,null,[PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
+$db->exec('CREATE TABLE cms_ai_documents (id INTEGER PRIMARY KEY, profile TEXT, title TEXT, source_url TEXT, content TEXT, reviewed INTEGER);
+ CREATE TABLE cms_ai_profiles (slug TEXT, enabled INTEGER);
+ CREATE TABLE cms_audit (at TEXT, username TEXT, action TEXT, reference TEXT);
+ INSERT INTO cms_ai_profiles VALUES ("mechanics",1);
+ INSERT INTO cms_ai_documents VALUES (1,"mechanics","Fixture","","Torque fixture",1),
+ (2,"mechanics","Unreviewed","","Restricted fixture",0);');
+$_SESSION=in_array('--guest',$argv,true)?[]:['cms_admin_id'=>1,'cms_username'=>'fixture-admin'];
+register_shutdown_function(static function()use($db):void {
+    $row=$db->query('SELECT action,reference FROM cms_audit')->fetch();
+    if($row)echo json_encode($row),PHP_EOL;
+});
+cms_ai_post($db,'publish_knowledge');
