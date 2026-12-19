@@ -1,10 +1,12 @@
 import hashlib
 import json
 import os
+import socket
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import inference_worker as w
 
@@ -56,3 +58,67 @@ class InferenceWorkerTests(unittest.TestCase):
         os.chmod(self.root/"key",0o644)
         with self.assertRaises(ValueError):
             self.load()
+
+class Child:
+    def __init__(self, rc=None):
+        self.rc = rc
+        self.terminated = 0
+    def poll(self):
+        return self.rc
+    def terminate(self):
+        self.terminated += 1
+        self.rc = -15
+    def wait(self, timeout=None):
+        return self.rc
+
+class Supervise(unittest.TestCase):
+    def case(self, tunnels, hook=None):
+        model = Child()
+        calls, delays, handlers = [], [], {}
+        def popen(args, **_):
+            calls.append(args)
+            return model if args == ["synthetic-model"] else tunnels[len(calls)-2]
+        def sleep(seconds):
+            delays.append(seconds)
+            if hook:
+                hook(model, calls, delays, handlers)
+            if len(delays) > 20:
+                raise AssertionError("unbounded poll")
+        with (patch.object(w, "verify_model") as verify,
+              patch.object(w, "commands", return_value=(["synthetic-model"], ["unchanged-pinned-ssh"])),
+              patch.object(w, "ready", return_value=True),
+              patch.object(w.subprocess, "Popen", side_effect=popen),
+              patch.object(w.time, "sleep", side_effect=sleep),
+              patch.object(w.time, "monotonic", return_value=0),
+              patch.object(w.signal, "signal", side_effect=handlers.__setitem__),
+              patch.object(socket, "socket")):
+            status = w.supervise({})
+        self.assertEqual(calls.count(["synthetic-model"]),1)
+        verify.assert_called_once()
+        return status, model, calls, delays
+    def test_short_outage_reuses_model_and_identical_ssh_arguments(self):
+        forward = Child()
+        def stop_after_retry(model, calls, delays, handlers):
+            self.assertEqual(model.terminated,0)
+            if len(calls)==3:
+                handlers[w.signal.SIGTERM]()
+        status, model, calls, delays = self.case([Child(255), forward],stop_after_retry)
+        self.assertEqual(status,0)
+        self.assertEqual(calls,[["synthetic-model"],["unchanged-pinned-ssh"],["unchanged-pinned-ssh"]])
+        self.assertEqual(delays,[1,1,2])
+        self.assertEqual((model.terminated,forward.terminated),(1,1))
+    def test_persistent_failure_exits_after_three_attempts(self):
+        children = [Child(255),Child(255),Child(255)]
+        status, model, calls, delays = self.case(children)
+        self.assertEqual((status,len(calls),sum(delays),model.terminated),(1,4,7,1))
+        self.assertTrue(all(c.terminated==0 for c in children))
+    def test_stop_during_backoff_does_not_spawn_again(self):
+        status, model, calls, delays = self.case([Child(255)],lambda m,c,d,h:h[w.signal.SIGINT]())
+        self.assertEqual((status,len(calls),delays,model.terminated),(0,2,[1],1))
+    def test_model_exit_during_backoff_does_not_spawn_again(self):
+        status, model, calls, delays = self.case([Child(255)],lambda m,c,d,h:setattr(m,"rc",1))
+        self.assertEqual((status,len(calls),delays,model.terminated),(1,2,[1],0))
+    def test_model_exit_while_tunnel_is_running_closes_tunnel(self):
+        tunnel = Child()
+        status, model, calls, delays = self.case([tunnel],lambda m,c,d,h:setattr(m,"rc",1))
+        self.assertEqual((status,len(calls),delays,tunnel.terminated),(1,2,[2],1))

@@ -147,12 +147,25 @@ def supervise(cfg):
             return 0 if stopping else 1
         if stopping or model.poll() is not None:
             return 0 if stopping else 1
-        tunnel = subprocess.Popen(ssh, stdin=subprocess.DEVNULL)
-        children.append(tunnel)
         print("Mac model ready; starting pinned private SSH forward", flush=True)
-        while not stopping and all(p.poll() is None for p in children):
-            time.sleep(2)
-        return 0 if stopping else 1
+        # Keep an already verified model warm across a short disconnect.
+        # Bound attempts per supervisor; launchd owns longer outages.
+        for delay in (0, 2, 5):
+            for _ in range(delay):
+                if stopping or model.poll() is not None:
+                    return 0 if stopping else 1
+                time.sleep(1)
+            if stopping or model.poll() is not None:
+                return 0 if stopping else 1
+            tunnel = subprocess.Popen(ssh, stdin=subprocess.DEVNULL)
+            children.append(tunnel)
+            while not stopping and model.poll() is None and tunnel.poll() is None:
+                time.sleep(2)
+            if stopping or model.poll() is not None:
+                return 0 if stopping else 1
+            # poll() reaped the exited SSH child; keep only current children.
+            children.pop()
+        return 1
     finally:
         for child in reversed(children):
             if child.poll() is None:
