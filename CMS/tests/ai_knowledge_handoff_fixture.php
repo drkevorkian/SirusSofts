@@ -13,7 +13,13 @@ $db->exec('CREATE TABLE cms_ai_documents (id INTEGER PRIMARY KEY, profile TEXT, 
  INSERT INTO cms_ai_documents VALUES (1,"mechanics","Fixture","","Torque fixture",1),
  (2,"mechanics","Unreviewed","","Restricted fixture",0);');
 $_SESSION=in_array('--guest',$argv,true)?[]:['cms_admin_id'=>1,'cms_username'=>'fixture-admin'];
-register_shutdown_function(static function()use($db):void {
+$showFlash=in_array('--show-flash',$argv,true);
+if(in_array('--break-audit',$argv,true))$db->exec('DROP TABLE cms_audit');
+register_shutdown_function(static function()use($db,$showFlash):void {
+    if($showFlash){
+        echo json_encode(['status'=>http_response_code(),'flash'=>cms_take_flash()]),PHP_EOL;
+        return;
+    }
     $row=$db->query('SELECT action,reference FROM cms_audit')->fetch();
     if($row)echo json_encode($row),PHP_EOL;
 });

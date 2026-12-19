@@ -3,6 +3,9 @@ declare(strict_types=1);
 
 require_once __DIR__.'/ai_knowledge_batch.php';
 
+final class CmsJarvisRelayUnavailable extends RuntimeException {}
+final class CmsJarvisPublishUnconfirmed extends RuntimeException {}
+
 function cms_ai_knowledge_mac(string $key,string $domain,string $time,string $nonce,string $digest,int $value):string {
     return hash_hmac('sha256',implode("\n",[$domain,$time,$nonce,$digest,(string)$value]),$key);
 }
@@ -15,10 +18,10 @@ function cms_ai_send_knowledge(PDO $db):int {
     $keyPath=cms_private_directory().'/knowledge-publisher.key';
     if($port===false||!extension_loaded('curl')||is_link($keyPath)||!is_file($keyPath)||
        filesize($keyPath)!==32||(fileperms($keyPath)&0077)!==0){
-        throw new RuntimeException('Private Jarvis knowledge relay is not configured.');
+        throw new CmsJarvisRelayUnavailable('Private Jarvis knowledge relay is not configured.');
     }
     $key=file_get_contents($keyPath,false,null,0,33);
-    if(!is_string($key)||strlen($key)!==32)throw new RuntimeException('Private Jarvis knowledge key is not configured.');
+    if(!is_string($key)||strlen($key)!==32)throw new CmsJarvisRelayUnavailable('Private Jarvis knowledge key is not configured.');
     $lockPath=cms_private_directory().'/knowledge-publish.lock';
     if(is_link($lockPath))throw new RuntimeException('Invalid private Jarvis publish lock.');
     $lock=@fopen($lockPath,'c');
@@ -57,7 +60,7 @@ function cms_ai_publish_locked(PDO $db,int $port,string $key):int {
     $status=(int)curl_getinfo($curl,CURLINFO_HTTP_CODE);
     curl_close($curl);
     if($ok!==true||$status!==200){
-        throw new RuntimeException('Jarvis did not confirm publication. Check the private relay before retrying.');
+        throw new CmsJarvisPublishUnconfirmed('Jarvis did not confirm publication.');
     }
     $answer=json_decode($raw,true,8);
     $count=$answer['records']??null;
@@ -65,7 +68,7 @@ function cms_ai_publish_locked(PDO $db,int $port,string $key):int {
        ($answer['sha256']??null)!==$digest||$count!==$manifest['records']||
        !is_string($answer['receipt']??null)||!hash_equals(
            cms_ai_knowledge_mac($key,'sirus-knowledge-receipt-v1',$time,$nonce,$digest,$count),$answer['receipt'])){
-        throw new RuntimeException('Jarvis did not provide a matching publication receipt.');
+        throw new CmsJarvisPublishUnconfirmed('Jarvis did not provide a matching publication receipt.');
     }
     return $count;
 }

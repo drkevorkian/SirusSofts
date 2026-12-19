@@ -82,5 +82,39 @@ class TestKnowledgeHandoff(unittest.TestCase):
         self.assertEqual([rec["text"] for rec in records], ["Torque fixture"])
 
 
+    def run_form_status(self, *args, relay_port=None):
+        env = os.environ | {"SIRUS_KNOWLEDGE_TEST":"1", "SIRUS_CMS_PRIVATE_ROOT":self.temp.name,
+                            "SIRUS_AI_KNOWLEDGE_RELAY_PORT":str(relay_port or self.server.server_port)}
+        cmd = shlex.split(env["SIRUS_PHP_PUBLISH_COMMAND"])
+        result = subprocess.run(cmd+["--show-flash", *args], env=env, timeout=12,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["status"], 303)
+        self.assertEqual(report["flash"]["type"], "error")
+        return report["flash"]["message"]
+
+    @unittest.skipUnless(os.environ.get("SIRUS_PHP_PUBLISH_COMMAND"), "PHP publisher not provided")
+    def test_missing_relay_redirects_with_setup_message_without_sending(self):
+        message = self.run_form_status(relay_port="not-configured")
+        self.assertEqual(message, "Nothing sent. The private Jarvis relay or publisher key is not configured.")
+        self.assertEqual(self.destination.read_bytes(), self.previous)
+
+    @unittest.skipUnless(os.environ.get("SIRUS_PHP_PUBLISH_COMMAND"), "PHP publisher not provided")
+    def test_rejected_publish_redirects_without_claiming_delivery(self):
+        Path(self.temp.name,"knowledge-publisher.key").write_bytes(b"z"*32)
+        message = self.run_form_status()
+        self.assertEqual(message, "Jarvis did not confirm publication. Check the receiver before retrying.")
+        self.assertEqual(self.destination.read_bytes(), self.previous)
+
+    @unittest.skipUnless(os.environ.get("SIRUS_PHP_PUBLISH_COMMAND"), "PHP publisher not provided")
+    def test_confirmed_receipt_with_failed_audit_does_not_suggest_retry(self):
+        message = self.run_form_status("--break-audit")
+        self.assertIn("Jarvis accepted 1 reviewed references", message)
+        self.assertIn("Do not resend", message)
+        records = KnowledgeIndex.from_file(self.destination).records
+        self.assertEqual([rec["text"] for rec in records], ["Torque fixture"])
+
+
 if __name__ == "__main__":
     unittest.main()

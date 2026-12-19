@@ -131,9 +131,29 @@ function cms_ai_post(PDO $db,string $action):never {
     if($action==='ai_procedure_review')cms_ai_procedures_post($db,$_POST);
     if($action==='publish_knowledge'){
         require_once __DIR__.'/ai_knowledge_handoff.php';
-        $count=cms_ai_send_knowledge($db);
-        cms_audit($db,'ai-knowledge-published','records='.$count);
-        cms_flash('Jarvis accepted '.$count.' reviewed references.');
+        try {
+            $count=cms_ai_send_knowledge($db);
+        } catch(CmsJarvisRelayUnavailable $error){
+            cms_flash('Nothing sent. The private Jarvis relay or publisher key is not configured.','error');
+            cms_go('/admin/ai');
+        } catch(LengthException $error){
+            cms_flash('Nothing sent. The reviewed batch exceeds the Jarvis limit of 3,000 references or 16 MiB.','error');
+            cms_go('/admin/ai');
+        } catch(DomainException $error){
+            cms_flash('Nothing sent. No reviewed knowledge is available to publish.','error');
+            cms_go('/admin/ai');
+        } catch(Throwable $error){
+            error_log('Jarvis knowledge publish unconfirmed: '.get_class($error));
+            cms_flash('Jarvis did not confirm publication. Check the receiver before retrying.','error');
+            cms_go('/admin/ai');
+        }
+        try {
+            cms_audit($db,'ai-knowledge-published','records='.$count);
+            cms_flash('Jarvis accepted '.$count.' reviewed references.');
+        } catch(Throwable $error){
+            error_log('Jarvis knowledge publish audit failed: '.get_class($error));
+            cms_flash('Jarvis accepted '.$count.' reviewed references, but the CMS could not record the audit. Do not resend for this warning.','error');
+        }
         cms_go('/admin/ai');
     }
     if(str_starts_with($action,'export_'))cms_ai_export($db,substr($action,7));
@@ -352,10 +372,10 @@ function cms_ai_page(PDO $db,?string $error=null):void {
     cms_admin_shell_start($db,'AI Knowledge & Training');
     if($error)echo '<div class="form-error">'.cms_esc($error).'</div>';
     $flash=cms_take_flash();
-    if($flash)echo '<div class="flash-message">'.cms_esc($flash['message']??'').'</div>';
+    if($flash)echo '<div class="'.(($flash['type']??'')==='error'?'form-error':'flash-message').'">'.cms_esc($flash['message']??'').'</div>';
     ?>
     <div class="admin-panel"><h2>Private specialization library</h2>
-      <p>Curate reviewed sources and verified examples across eight expertise areas, including mechanics, coding, science, and mathematics. This page never sends files to Gentoo, trains weights, or executes remote code.</p>
+      <p>Curate reviewed sources and verified examples across eight expertise areas, including mechanics, coding, science, and mathematics. Publishing sends reviewed reference text through the private Jarvis relay, not raw PDF files. It does not train weights or execute remote code.</p>
       <p class="muted">Exports include reviewed items from enabled profiles only. Evaluation questions are withheld from training exports.</p>
       <div class="form-actions">
         <form method="post" action="/admin/ai" class="inline-action">

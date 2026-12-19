@@ -49,3 +49,25 @@ Rollback: remove the CMS relay setting or stop its dedicated relay, restore
 the prior release and input configuration, and atomically restore the last
 validated file if needed. A lost response can leave a publish unconfirmed after
 the file was replaced; verify receiver state before retrying.
+
+## Private relay setup and acceptance
+
+Use a distinct reverse SSH forward for the knowledge receiver if no approved
+private overlay already connects the hosts. It should bind a chosen unused
+loopback port on the VPS and lead only to the receiver's loopback port on Gen
+Two. Use a dedicated key generated on Gen Two and a restricted non-root VPS
+account. At the VPS, permit only remote forwarding to the one exact loopback
+listen address and port; deny interactive sessions, agent and X11 forwarding,
+and keep GatewayPorts off. Pin the VPS host key from its console. Keep the
+forward out of all Hestia/Nginx routes and do not reuse the VPS administrator,
+Sentinel, or existing chat tunnel keys. Document the selected ports and account
+before any configuration change.
+
+First use a disposable Gen Two destination and nonce database, a test publisher
+key, and a fictional approved reference. Verify a matching signed receipt
+across the real private forward and confirm the disposable file digest. Then
+send a deliberately truncated synthetic batch and verify the prior file stays
+byte-identical. Do not retry an unconfirmed publish until the destination has
+been checked. Leave background inference off during this transport-only test.
+A live knowledge publish still requires the operator to select the actual
+reader path and approve the destination and batch.
