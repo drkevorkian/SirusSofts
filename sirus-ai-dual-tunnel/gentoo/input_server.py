@@ -325,6 +325,17 @@ def choose_worker(job_id, target, gpu_percent=90, probe=worker_healthy, model_id
     raise RuntimeError('All eligible inference workers are offline')
 
 
+def choose_mac_chat_worker(target, model_id):
+    # This is a private listener established by the separately enrolled Mac.
+    # Do not probe or fall back to any local GPU in Mac-only mode.
+    if target != 'auto':
+        raise ValueError('Mac-only chat requires the auto worker target')
+    with worker_slot(MAC_RESEARCH):
+        if not worker_healthy(MAC_RESEARCH) or model_id not in local_model_ids(MAC_RESEARCH):
+            raise RuntimeError('Private Mac chat worker is unavailable or has the wrong model')
+    return 'mac', MAC_RESEARCH
+
+
 def add_event(con, job_id, seq, kind, content='', worker=''):
     con.execute('INSERT OR IGNORE INTO outbox(job_id,seq,type,content,worker) VALUES(?,?,?,?,?)',
                 (job_id, seq, kind, content, worker))
@@ -566,7 +577,10 @@ class OutputDispatchStatus:
 
 class Engine:
     def __init__(self, db, secret, gpu_percent=90, knowledge_file=None, *,
-                 gpu_only=False, interactive_amd2=False, sampling_profile=DEFAULT_SAMPLING, manual_index=None):
+                 gpu_only=False, interactive_amd2=False, sampling_profile=DEFAULT_SAMPLING,
+                 manual_index=None, mac_chat_only=False):
+        if mac_chat_only and (gpu_only or interactive_amd2):
+            raise ValueError('Mac-only chat is incompatible with GPU-only or interactive AMD2')
         if type(sampling_profile) is not SamplingProfile:
             raise ValueError('Invalid local sampling profile')
         self.sampling_profile = sampling_profile
@@ -578,6 +592,7 @@ class Engine:
         self.gpu_percent = gpu_percent
         self.gpu_only = gpu_only
         self.interactive_amd2 = interactive_amd2
+        self.mac_chat_only = mac_chat_only
         self.stop = threading.Event()
         self.knowledge = KnowledgeManager(knowledge_file) if knowledge_file else None
         self.continuous = ContinuousResearch(self.db)
@@ -587,6 +602,8 @@ class Engine:
                 skip_knowledge=False, max_tokens=None, use_manuals=False, manual_query=''):
         if not isinstance(model_id,str) or not MODEL_ID.fullmatch(model_id):
             raise ValueError('Invalid local model ID')
+        if getattr(self, 'mac_chat_only', False) and target != 'auto':
+            raise ValueError('Mac-only chat requires the auto worker target')
         if type(skip_knowledge) is not bool:
             raise ValueError('Invalid local knowledge policy')
         if max_tokens is not None and (type(max_tokens) is not int or not 64 <= max_tokens <= 8192):
@@ -954,7 +971,10 @@ class Engine:
                 return messages
             policy = dict(model_id=model_id,preferred_gpu='amd',gpu_only=self.gpu_only,
                           interactive_amd2=self.interactive_amd2,serialize_probes=True)
-            worker, url = choose_worker(job_id, target, self.gpu_percent, **policy)
+            if getattr(self, 'mac_chat_only', False):
+                worker, url = choose_mac_chat_worker(target, model_id)
+            else:
+                worker, url = choose_worker(job_id, target, self.gpu_percent, **policy)
             with db_connect(self.db) as con:
                 con.execute('UPDATE jobs SET worker=? WHERE id=?', (worker, job_id))
                 add_event(con, job_id, 2, 'started', '', worker)
@@ -970,7 +990,7 @@ class Engine:
             except (TimeoutError, OSError, urllib.error.URLError, ValueError, KeyError, RuntimeError) as exc:
                 if not fit_completed:
                     raise
-                if target != 'auto' or worker == 'cpu':
+                if target != 'auto' or worker in ('cpu', 'mac'):
                     raise RuntimeError('Inference request failed on ' + worker) from exc
                 # Retry at most once, on an independently healthy eligible endpoint.
                 worker, url = choose_worker(job_id, target, self.gpu_percent,
@@ -1085,7 +1105,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path in ADMIN_ROUTES:
             return self.respond(403, {'error': 'Private administration required'})
         if self.path in ('/healthz', '/api/in/health'):
-            workers={'cpu':CPU,'nvidia':NVIDIA,'amd':AMD}
+            mac_only = getattr(self.server.engine, 'mac_chat_only', False) is True
+            workers = {'mac': MAC_RESEARCH} if mac_only else {'cpu': CPU, 'nvidia': NVIDIA, 'amd': AMD}
             healthy={key:worker_healthy(url) for key,url in workers.items()}
             models={key:local_model_ids(url) if healthy[key] else [] for key,url in workers.items()}
             dispatcher = getattr(self.server.engine, 'output_dispatch_status', None)
@@ -1096,7 +1117,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # Keep the inventory/liveness HTTP contract for existing CMS clients.
             status = 'ok' if self.path == '/healthz' or ready else 'degraded'
             self.respond(200, {'status':status, 'channel':'input', 'workers':healthy,
-                'models':models, 'local_only':True, 'inference_host':'Gentoo localhost llama.cpp',
+                'models':models, 'local_only':True,
+                'inference_host': 'Private Mac via Gentoo loopback' if mac_only else 'Gentoo localhost llama.cpp',
                 'gpu_task_target_percent':self.server.engine.gpu_percent,
                 'ready':ready, 'output_dispatcher':delivery,
                 'chat_only':getattr(self.server.engine, 'chat_only', False)})
@@ -1305,6 +1327,8 @@ def main():
     ap.add_argument('--chat-only', action='store_true',
                     help='Serve interactive chat without background research or indexing')
     ap.add_argument('--gpu-only', action='store_true', help='Disallow CPU inference and research')
+    ap.add_argument('--mac-chat-only', action='store_true',
+                    help='Use only the private Mac chat worker; requires --chat-only and --workers 1')
     ap.add_argument('--interactive-amd2', action='store_true',
                     help='Allow the locally enrolled second AMD worker as an interactive fallback')
     ap.add_argument('--workers', type=int, default=2)
@@ -1318,6 +1342,9 @@ def main():
     ap.add_argument('--sampling-seed', type=int)
     ap.add_argument('--reasoning-effort', help='Exact advertised local model reasoning effort')
     args = ap.parse_args()
+    if args.mac_chat_only and (not args.chat_only or args.workers != 1
+                               or args.gpu_only or args.interactive_amd2):
+        ap.error('--mac-chat-only requires --chat-only --workers 1 and no GPU-only or AMD2 option')
     try:
         sampling = SamplingProfile(args.sampling_temperature, args.sampling_top_k,
                                    args.sampling_top_p, args.sampling_min_p, args.sampling_seed,
@@ -1333,7 +1360,7 @@ def main():
     init_db(args.db)
     engine = Engine(args.db,args.secret,args.gpu_percent,args.knowledge_file,
                     gpu_only=args.gpu_only,interactive_amd2=args.interactive_amd2,
-                    sampling_profile=sampling, manual_index=manual_index)
+                    sampling_profile=sampling, manual_index=manual_index, mac_chat_only=args.mac_chat_only)
     engine.chat_only = args.chat_only
     for _ in range(args.workers):
         threading.Thread(target=engine.worker_loop, daemon=True).start()

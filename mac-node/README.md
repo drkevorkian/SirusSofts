@@ -355,8 +355,7 @@ In the CMS Continuous Research configuration select auto, concurrency 4,
 and the matching model ID. Set the explicit GPU-only minimum VRAM gate to
 zero if using auto; all other configured admission gates remain. An offline
 or disabled Mac claims no new work. The Mac can also be selected explicitly
-for a controlled research test. Its inference is not exposed as a public
-chat target. Verify four distinct leased worker names and actual completed
+for a controlled research test. This research enrollment does not enable a website chat route. Verify four distinct leased worker names and actual completed
 jobs before declaring the pool operational. To disable Mac admission,
 remove only the root-owned marker above; existing passes may finish.
 No public or third-party endpoint may be substituted for this listener.
@@ -374,3 +373,32 @@ To stop: `launchctl bootout "gui/$(id -u)/com.sirussofts.mac-inference"`.
 The existing heartbeat agent and PDF staging remain unchanged. No production
 SSH configuration, model download, server install or live Mac benchmark is
 performed by the repository change.
+
+### Temporary private Mac-only website chat
+
+Keep the AMD worker stopped. Do not start the existing research scheduler or
+enable its Mac research marker for this mode. Reuse only the independently
+enrolled, host-key-pinned Mac forward above, and verify the model's identity
+and localhost listener on both ends. The website continues to use its existing
+input and output tunnels; do not forward the Mac port to the public VPS or LAN.
+
+On Gentoo, stage the complete reviewed runtime including its dependencies.
+Keep a copy of the stopped input service's launcher and a consistent queue
+backup. Preserve its database, secret and loopback listener settings.
+Use the input launcher options `--chat-only --mac-chat-only --workers 1`.
+This mode is incompatible with `--gpu-only` and `--interactive-amd2`; do not
+modify shared global GPU settings. With this mode, the automatic website
+target only uses the Mac and never probes or falls back to another worker.
+The Mac will process website prompts on its CPU while this mode is active.
+It is not exposed to callers as a selectable public endpoint.
+
+Before starting the input service, first verify the Mac's model inventory
+through the private forward with no queued inference test. Keep the research
+services paused, verify any existing interactive jobs before allowing backlog
+to drain, and check that input health advertises only `mac` with
+`chat_only: true`. Normal website use can be verified separately with one short,
+non-sensitive prompt after checking the Mac's safe operating condition.
+Mac shutdown or loss of its tunnel makes chat unavailable; it does not wake
+the RX 590 or restart background research. For rollback stop input first,
+restore the prior known-good **chat-only** launcher, and leave the AMD worker
+and PDF research off. Preserve the queue and existing tunnels.
