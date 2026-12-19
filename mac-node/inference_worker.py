@@ -150,7 +150,7 @@ def supervise(cfg):
         print("Mac model ready; starting pinned private SSH forward", flush=True)
         # Keep an already verified model warm across a short disconnect.
         # Bound attempts per supervisor; launchd owns longer outages.
-        for delay in (0, 2, 5):
+        for delay in (0, 2, 5, 8, 12, 15):
             for _ in range(delay):
                 if stopping or model.poll() is not None:
                     return 0 if stopping else 1

@@ -82,7 +82,7 @@ class Supervise(unittest.TestCase):
             delays.append(seconds)
             if hook:
                 hook(model, calls, delays, handlers)
-            if len(delays) > 20:
+            if len(delays) > 50:
                 raise AssertionError("unbounded poll")
         with (patch.object(w, "verify_model") as verify,
               patch.object(w, "commands", return_value=(["synthetic-model"], ["unchanged-pinned-ssh"])),
@@ -107,10 +107,26 @@ class Supervise(unittest.TestCase):
         self.assertEqual(calls,[["synthetic-model"],["unchanged-pinned-ssh"],["unchanged-pinned-ssh"]])
         self.assertEqual(delays,[1,1,2])
         self.assertEqual((model.terminated,forward.terminated),(1,1))
-    def test_persistent_failure_exits_after_three_attempts(self):
-        children = [Child(255),Child(255),Child(255)]
+    def test_fourth_attempt_recovers_without_reloading(self):
+        forward = Child()
+
+        def stop_after_recovery(model, calls, delays, handlers):
+            self.assertEqual(model.terminated, 0)
+            if len(calls) == 5:
+                handlers[w.signal.SIGTERM]()
+
+        status, model, calls, delays = self.case(
+            [Child(255), Child(255), Child(255), forward], stop_after_recovery
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(calls[1:], [["unchanged-pinned-ssh"]] * 4)
+        self.assertEqual(delays, [1] * 15 + [2])
+        self.assertEqual((model.terminated, forward.terminated), (1, 1))
+
+    def test_persistent_failure_exits_after_one_initial_attempt_and_five_retries(self):
+        children = [Child(255) for _ in range(6)]
         status, model, calls, delays = self.case(children)
-        self.assertEqual((status,len(calls),sum(delays),model.terminated),(1,4,7,1))
+        self.assertEqual((status,len(calls),sum(delays),model.terminated),(1,7,42,1))
         self.assertTrue(all(c.terminated==0 for c in children))
     def test_stop_during_backoff_does_not_spawn_again(self):
         status, model, calls, delays = self.case([Child(255)],lambda m,c,d,h:h[w.signal.SIGINT]())
