@@ -3,10 +3,13 @@
 from contextlib import closing, nullcontext
 import http.server
 import io
+import json
 from pathlib import Path
 import sqlite3
 from threading import Thread
-from urllib.request import urlopen
+from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 import sys
 from types import SimpleNamespace
 import unittest
@@ -45,6 +48,47 @@ class OutputLimitsTests(unittest.TestCase):
                              timeout=2) as response:
                     self.assertEqual(response.status, 200)
                     self.assertIn(b'output-gateway', response.read())
+            finally:
+                server.shutdown()
+                thread.join(timeout=2)
+
+    def test_mac_output_ack_and_readback_preserve_existing_boundaries(self):
+        with TemporaryDirectory() as directory, gateway.GatewayServer(
+                ('127.0.0.1', 0), gateway.Handler) as server:
+            server.db = Path(directory) / 'events.sqlite3'
+            server.secret = 'synthetic-gateway-test'
+            gateway.init_db(server.db)
+            base = f'http://127.0.0.1:{server.server_port}'
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+
+            def push(seq, kind, worker, content='', token=server.secret):
+                body = dict(job_id=self.job, seq=seq, type=kind, worker=worker, content=content)
+                request = Request(base + '/internal/push', json.dumps(body).encode(),
+                                  headers={'Content-Type':'application/json',
+                                           'X-Sirus-AI-Token':token})
+                with urlopen(request, timeout=2) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.load(response), {'ok': True})
+
+            try:
+                with self.assertRaises(HTTPError) as denied:
+                    push(2, 'started', 'mac', token='')
+                self.assertEqual(denied.exception.code, 403)
+                with self.assertRaises(HTTPError) as unknown:
+                    push(2, 'started', 'unknown')
+                self.assertEqual(unknown.exception.code, 400)
+                push(1, 'queued', '')
+                push(2, 'started', 'mac')
+                push(3, 'completed', 'mac', 'Synthetic reply')
+                push(3, 'completed', 'mac', 'Synthetic reply')
+                with urlopen(base + '/api/out/snapshot/' + self.job + '?after=1',
+                             timeout=2) as response:
+                    events = json.load(response)['events']
+                self.assertEqual([(e['seq'], e['type'], e['worker'], e['content'])
+                                  for e in events],
+                                 [(2, 'started', 'mac', ''),
+                                  (3, 'completed', 'mac', 'Synthetic reply')])
             finally:
                 server.shutdown()
                 thread.join(timeout=2)
