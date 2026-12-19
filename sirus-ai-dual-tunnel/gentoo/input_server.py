@@ -1098,7 +1098,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.respond(200, {'status':status, 'channel':'input', 'workers':healthy,
                 'models':models, 'local_only':True, 'inference_host':'Gentoo localhost llama.cpp',
                 'gpu_task_target_percent':self.server.engine.gpu_percent,
-                'ready':ready, 'output_dispatcher':delivery})
+                'ready':ready, 'output_dispatcher':delivery,
+                'chat_only':getattr(self.server.engine, 'chat_only', False)})
         elif self.path == '/api/in/research/continuous':
             if not verify_research_admin(self.headers,self.path,b"",self.server.engine.db):
                 return self.respond(403,{'error':'Administrative bridge authorization required'})
@@ -1155,6 +1156,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         research_cancel=re.fullmatch(r'/api/in/research/[a-f0-9]{32}/cancel',self.path)
         if self.path!='/api/in/jobs' and not research_create and not research_cancel and not continuous_control and not continuous_history and not evidence_control and not procedure_control:
             return self.respond(404, {'error': 'Not found'})
+        if research_create and getattr(self.server.engine, "chat_only", False):
+            return self.respond(503, {'error': 'Research is disabled in chat-only mode'})
         origin = self.headers.get('Origin')
         if origin and origin != 'https://sirussofts.com':
             return self.respond(403, {'error': 'Origin rejected'})
@@ -1299,6 +1302,8 @@ def main():
     ap.add_argument('--db', default='/var/lib/sirus-ai-dual/input.sqlite3')
     ap.add_argument('--secret', default='/etc/sirus-ai-dual/secret')
     ap.add_argument('--gpu-percent', type=int, default=90)
+    ap.add_argument('--chat-only', action='store_true',
+                    help='Serve interactive chat without background research or indexing')
     ap.add_argument('--gpu-only', action='store_true', help='Disallow CPU inference and research')
     ap.add_argument('--interactive-amd2', action='store_true',
                     help='Allow the locally enrolled second AMD worker as an interactive fallback')
@@ -1329,13 +1334,15 @@ def main():
     engine = Engine(args.db,args.secret,args.gpu_percent,args.knowledge_file,
                     gpu_only=args.gpu_only,interactive_amd2=args.interactive_amd2,
                     sampling_profile=sampling, manual_index=manual_index)
+    engine.chat_only = args.chat_only
     for _ in range(args.workers):
         threading.Thread(target=engine.worker_loop, daemon=True).start()
     threading.Thread(target=engine.dispatch_loop, daemon=True).start()
-    threading.Thread(target=role_thread, args=('learn',engine.research_loop), daemon=True).start()
-    threading.Thread(target=role_thread, args=('learn',engine.continuous_loop), daemon=True).start()
-    threading.Thread(target=role_thread, args=('learn',engine.continuous_inventory_loop), daemon=True).start()
-    threading.Thread(target=role_thread,args=('learn',manual_index_loop,engine.stop,manual_index),daemon=True).start()
+    if not args.chat_only:
+        threading.Thread(target=role_thread, args=('learn',engine.research_loop), daemon=True).start()
+        threading.Thread(target=role_thread, args=('learn',engine.continuous_loop), daemon=True).start()
+        threading.Thread(target=role_thread, args=('learn',engine.continuous_inventory_loop), daemon=True).start()
+        threading.Thread(target=role_thread,args=('learn',manual_index_loop,engine.stop,manual_index),daemon=True).start()
     server = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     server.engine = engine
     print('Sirus AI INPUT listening on 127.0.0.1:%s' % args.port, flush=True)
