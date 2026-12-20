@@ -9,6 +9,7 @@ import ctypes
 from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 import hashlib
+import http.client
 import http.server
 import json
 import math
@@ -86,6 +87,7 @@ OUT = 'http://127.0.0.1:18084/internal/push'
 MAX_BYTES = 128 * 1024
 MAX_TEXT = 16000  # Existing input message validation; not an output limit.
 OUTPUT_CHUNK_CHARS = 8192  # Bounded transfer packets, unlimited count per answer.
+MAX_OUTPUT_ACK_BYTES = 256
 MAX_CONTEXT_MESSAGES = 20
 STALE_JOB_LIMIT = 30
 VALID_ID = re.compile(r'^[a-f0-9]{32}$')
@@ -1169,9 +1171,21 @@ class Engine:
             'Content-Type': 'application/json', 'X-Sirus-AI-Token': self.secret})
         try:
             with LOCAL_OPENER.open(req, timeout=4) as r:
-                if r.status != 200:
+                if r.status != 200 or r.headers.get_content_type() != 'application/json':
                     return 'delivery_unavailable', True
-        except (OSError, TimeoutError, urllib.error.URLError):
+                # A wrong listener can return HTTP 200 without having stored
+                # this event. Only the gateway's bounded positive ACK permits
+                # the local state change; redelivery remains idempotent.
+                length = r.headers.get('Content-Length')
+                raw = r.read(MAX_OUTPUT_ACK_BYTES + 1)
+                if (not 0 < len(raw) <= MAX_OUTPUT_ACK_BYTES or
+                    (length is not None and length != str(len(raw)))):
+                    return 'delivery_unavailable', True
+                fields = json.loads(raw.decode('utf-8'), object_pairs_hook=tuple)
+                if (type(fields) is not tuple or len(fields) != 1 or
+                    fields[0][0] != 'ok' or fields[0][1] is not True):
+                    return 'delivery_unavailable', True
+        except (OSError, TimeoutError, urllib.error.URLError, http.client.HTTPException, ValueError):
             return 'delivery_unavailable', True
 
         try:

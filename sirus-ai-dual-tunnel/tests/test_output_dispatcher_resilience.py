@@ -1,5 +1,7 @@
 """Synthetic local coverage for durable input-router output delivery."""
 from contextlib import contextmanager
+from email.message import Message
+from io import BytesIO
 import json
 from pathlib import Path
 import sqlite3
@@ -50,7 +52,11 @@ class DispatcherTests(unittest.TestCase):
     @contextmanager
     def receiving(self, request, *, timeout):
         self.sent.append(json.loads(request.data))
-        yield SimpleNamespace(status=200)
+        body = b'{"ok":true}'
+        headers = Message()
+        headers['Content-Type'] = 'application/json'
+        headers['Content-Length'] = str(len(body))
+        yield SimpleNamespace(status=200, headers=headers, read=BytesIO(body).read)
 
     def test_fifo_pending_index_preserves_enqueue_order_and_old_history(self):
         self.add('z-job', 1)
@@ -138,6 +144,53 @@ class DispatcherTests(unittest.TestCase):
                          .fetchone(), (0,))
         with patch.object(ai.LOCAL_OPENER, 'open', side_effect=self.receiving):
             self.assertEqual(self.engine._dispatch_once(), ('idle', False))
+
+    def test_http_200_does_not_ack_until_gateway_confirms_storage(self):
+        self.add('job', 1)
+        cases = (
+            ('text/html', b'<h1>proxy error</h1>', None),
+            ('application/json', b'', None),
+            ('application/json', b'{"ok":', None),
+            ('application/json', b'{"ok":false}', None),
+            ('application/json', b'{"ok":1}', None),
+            ('application/json', b'{"ok":false,"ok":true}', None),
+            ('application/json', b'{"ok":true}' + b' ' * ai.MAX_OUTPUT_ACK_BYTES, None),
+            ('application/json', b'{"ok":true}', 30),
+            ('application/json; charset=utf-8', b'{"ok":true}', None),
+        )
+        received = []
+
+        class Receiver(ai.http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                received.append(self.rfile.read(int(self.headers['Content-Length'])))
+                content_type, body, size = cases[len(received) - 1]
+                self.send_response(200)
+                self.send_header('Content-Type', content_type)
+                self.send_header('Content-Length', str(len(body) if size is None else size))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with ai.http.server.ThreadingHTTPServer(('127.0.0.1', 0), Receiver) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(ai, 'OUT', 'http://127.0.0.1:%d/internal/push' % server.server_port):
+                    for case in cases[:-1]:
+                        with self.subTest(response=case):
+                            self.assertEqual(self.engine._dispatch_once(), ('delivery_unavailable', True))
+                            self.assertEqual(self.db.execute("SELECT acked FROM outbox WHERE job_id='job'")
+                                             .fetchone(), (0,))
+                    self.assertEqual(self.engine._dispatch_once(), ('idle', False))
+                self.assertEqual(self.db.execute("SELECT acked FROM outbox WHERE job_id='job'")
+                                 .fetchone(), (1,))
+                self.assertEqual(len(received), len(cases))
+                self.assertEqual(received, [received[0]] * len(cases))
+            finally:
+                server.shutdown()
+                thread.join(timeout=2)
 
     def test_stale_health_does_not_present_last_backlog_as_current(self):
         status = self.engine.output_dispatch_status
