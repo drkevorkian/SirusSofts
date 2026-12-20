@@ -1541,6 +1541,66 @@ class ManualRagTests(unittest.TestCase):
         self.assertFalse(any("hyfax" in expr for expr in
                              rag._fts_passes("plastic on the railing", False)))
 
+    def test_exact_cited_page_preserves_identity_and_all_matching_parts(self):
+        sha = "1" * 64
+        name = "Fixture Cabinet Service Manual.pdf"
+        self.add(sha, name, "approved", 1, "Hinge adjustment from selected PDF.", page=8)
+        self.add("2" * 64, "Other Cabinet Service Manual.pdf", "approved", 1,
+                 "Highly relevant hinge adjustment on wrong PDF.", page=8)
+        with closing(ingest.connect(self.disk)) as con:
+            con.execute("INSERT INTO excerpts(sha256,page,part,text) VALUES (?,?,?,?)",
+                        (sha, 8, 2, "Second section from selected PDF page."))
+            con.execute("INSERT INTO excerpts(sha256,page,part,text) VALUES (?,?,?,?)",
+                        (sha, 9, 1, "Hinge adjustment from the wrong page."))
+        # The app's explicit locator goes to the authoritative approved
+        # source even though the derived FTS index has not been built.
+        question = f"manual-page {sha} 8\nWhat are the hinge adjustment steps?"
+        refs = rag.retrieve(question, self.source, self.index)
+        self.assertEqual([(r["sha256"], r["page"], r["part"]) for r in refs],
+                         [(sha, 8, 1), (sha, 8, 2)])
+        messages = rag.augment([{"role": "user", "content": question}], question, self.source, self.index)
+        context = messages[0]["content"]
+        self.assertIn("EXACT PDF page follow-up", context)
+        self.assertIn("Second section", context)
+        self.assertNotIn("wrong PDF", context)
+        self.assertNotIn("wrong page", context)
+        answer = "The selected PDF mentions hinge adjustment [M1], PDF page 8."
+        self.assertEqual(rag.guard_manual_answer(answer, messages), answer)
+        self.assertIn("withheld", rag.guard_manual_answer(answer.replace("page 8", "page 9"), messages))
+        manifest = rag.include_source_manifest(answer, messages)
+        self.assertIn("PDF page 8 | SHA256 " + sha, manifest)
+        self.assertNotIn("PDF page 9 |", manifest)
+
+    def test_exact_cited_page_withholds_missing_and_malformed_inputs(self):
+        sha = "a" * 64
+        self.add(sha, "Fixture Cabinet Service Manual.pdf", "approved", 1,
+                 "Hinge adjustment", page=8)
+        for locator in (f"{sha} 9", f"{sha} 0", f"{sha} 20001", f"{sha} 8 extra",
+                        f"{'b'*64} 8", "../any-file 8"):
+            with self.subTest(locator=locator):
+                query = "manual-page " + locator + "\nHinge adjustment"
+                self.assertEqual(rag.retrieve(query, self.source, self.index), [])
+                messages = rag.augment([{"role":"user","content":query}], query, self.source, self.index)
+                self.assertIn("No approved extracted text", rag.guard_manual_answer("Fabricated [M1].", messages))
+                self.assertNotIn(rag.SOURCE_START,
+                                 rag.include_source_manifest(rag.guard_manual_answer("Fabricated.", messages), messages))
+
+    def test_exact_cited_page_revalidates_approval_and_rejects_legacy_collisions(self):
+        prefix = "f29ffa50ce28"
+        sha = prefix + "a" * 52
+        other = prefix + "b" * 52
+        self.add(sha, "Fixture Cabinet Service Manual.pdf", "approved", 1,
+                 "Hinge adjustment", page=8)
+        short = f"manual-page {prefix} 8\nSummarize the hinge adjustment."
+        full = f"manual-page {sha} 8\nSummarize the hinge adjustment."
+        self.assertEqual([r["sha256"] for r in rag.retrieve(short, self.source, self.index)], [sha])
+        self.add(other, "Different Manual.pdf", "ready", 0, "Unapproved text.", page=8)
+        self.assertEqual(rag.retrieve(short, self.source, self.index), [])
+        self.assertEqual([r["sha256"] for r in rag.retrieve(full, self.source, self.index)], [sha])
+        with closing(ingest.connect(self.disk)) as con:
+            con.execute("UPDATE documents SET reviewed=0 WHERE sha256=?", (sha,))
+        self.assertEqual(rag.retrieve(full, self.source, self.index), [])
+
     def test_source_boilerplate_does_not_exhaust_topic_term_budget(self):
         sha = "a"*64
         self.add(sha, "Fixture Cabinet Service Manual.pdf", "approved", 1,

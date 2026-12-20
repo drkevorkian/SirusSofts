@@ -11,14 +11,26 @@ window.SirusManualSources=Object.freeze({
   const prose=hasManifest?(
     sourceText.slice(0,i)+sourceText.slice(j+end.length)).trim():sourceText;
   const rx=/^\s*\*?\s*\[M(\d{1,2})\]\s+([^\r\n]{1,180}?)\s+\|\s+PDF page\s+(\d{1,5})\s+\|\s+SHA256\s+([0-9a-f]{12}|[0-9a-f]{64})\s*$/gm;
-  const sources=[],seen=new Set();let match;
+  const sources=[],seen=new Map();let match;
   while((match=rx.exec(lines))!==null&&sources.length<6){
    const page=Number(match[3]),sha=match[4];
    if(!Number.isInteger(page)||page<1||page>20000)continue;
-   const key=sha+':'+page;if(seen.has(key))continue;seen.add(key);
-   sources.push({number:Number(match[1]),title:match[2],
-                 page,sha});
+   const key=sha+':'+page,number=Number(match[1]);
+   const existing=seen.get(key);
+   if(existing){
+    if(!existing.numbers.includes(number))existing.numbers.push(number);
+    continue;
+   }
+   const source={number,numbers:[number],title:match[2],page,sha};
+   seen.set(key,source);sources.push(source);
   }
   return {prose,sources};
+ },
+ pageDraft(source,draft=''){
+  if(typeof source?.sha!=='string'||!/^(?:[0-9a-f]{12}|[0-9a-f]{64})$/.test(source.sha)||
+     !Number.isInteger(source.page)||source.page<1||source.page>20000)return null;
+  const text=String(draft);
+  const question=text.replace(/^manual-page[ \t]+(?:[0-9a-f]{12}|[0-9a-f]{64})[ \t]+[1-9][0-9]{0,4}(?:\r?\n|$)/i,'');
+  return 'manual-page '+source.sha+' '+source.page+'\n'+question;
  }
 });

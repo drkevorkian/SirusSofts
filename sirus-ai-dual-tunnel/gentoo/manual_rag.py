@@ -1052,8 +1052,55 @@ def _current_references(original, refs, query):
     return valid
 
 
+_EXACT_PAGE_UNAVAILABLE = "No approved extracted text is available for the selected PDF page."
+_PAGE_LOCATOR = re.compile(r"manual-page[ \t]+([a-f0-9]{12}|[a-f0-9]{64})[ \t]+([1-9][0-9]{0,4})", re.I)
+
+
+def _exact_page_request(query):
+    """Recognize the dedicated citation draft, not ordinary page mentions."""
+    first, _, question = query.strip().partition("\n")
+    first = first.rstrip("\r")
+    if not re.match(r"manual-page(?:\s|$)", first, re.I):
+        return None
+    match = _PAGE_LOCATOR.fullmatch(first)
+    if match is None or int(match.group(2)) > 20000:
+        return "", 0, question
+    return match.group(1).lower(), int(match.group(2)), question
+
+
+def _retrieve_exact_page(source, digest, page, limit):
+    if not digest or limit < 1:
+        return []
+    with closing(connect_source(source)) as original:
+        # The approved identity and all selected parts must come from one
+        # source snapshot, not the derived index or separate autocommit reads.
+        original.execute("BEGIN")
+        docs = original.execute("""
+            SELECT sha256,filename,status,reviewed,excerpts FROM documents
+            WHERE sha256 GLOB ? ORDER BY sha256 LIMIT 2""",
+            (digest if len(digest) == 64 else digest + "*",)).fetchall()
+        if len(docs) != 1:
+            return []  # Missing or an ambiguous legacy digest.
+        doc = docs[0]
+        if doc["status"] != "approved" or doc["reviewed"] != 1 or doc["excerpts"] <= 0:
+            return []
+        return [
+            dict(sha256=doc["sha256"], filename=doc["filename"][:180], page=page,
+                 part=row["part"], text=row["text"],
+                 title_years=tuple(sorted(model_years(doc["filename"]))))
+            for row in original.execute("""
+                SELECT part,text FROM excerpts WHERE sha256=? AND page=?
+                AND length(trim(text))>0 ORDER BY part LIMIT ?""",
+                (doc["sha256"], page, min(limit, 5)))
+        ]
+
+
 def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
     checked_paths(source, index)
+    locator = _exact_page_request(query)
+    if locator is not None:
+        digest, page, _ = locator
+        return _retrieve_exact_page(source, digest, page, limit)
     words = keywords(query)
     if not words:
         return []
@@ -1255,6 +1302,8 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, m
         raise ValueError("Invalid manual search query")
     if not messages or messages[-1].get("role")!="user":
         raise ValueError("Manual search requires final user question")
+    locator = _exact_page_request(question)
+    excerpt_query = question if locator is None else locator[2]
     refs = retrieve(question, source, index)
     context = ("LOCAL MANUAL RETRIEVAL: The following are actual indexed excerpts "
                "from approved Gentoo PDF files. You DO have access to these "
@@ -1265,7 +1314,11 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, m
                "below; otherwise explain which steps are missing. Cite each "
                "supported step by [M#], manual name and page, and do not invent "
                "steps, page numbers, or torque values.\n")
-    if _broad_wiring_lookup(question):
+    if locator is not None:
+        context += ("This is an EXACT PDF page follow-up. Use only the extracted text "
+                    "of the selected page. If it does not support the question, say so; "
+                    "do not substitute another page or manual.\n")
+    elif _broad_wiring_lookup(question):
         context += ("This is a BROAD wiring document discovery request. List the "
                     "retrieved approved manual titles with their [M#] labels and "
                     "different vehicle platforms clearly identified. A candidate "
@@ -1275,14 +1328,17 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, m
                     "that the user can browse the full manual in the image-only "
                     "viewer; ask for vehicle platform if multiple manuals match. "
                     "Do not refuse simply because the query is brief.\n")
-    requested = requested_model_years(question)
+    requested = requested_model_years(question) if locator is None else set()
     coverage = set().union(*(r.get("title_years", model_years(str(r["filename"]))) for r in refs))
     missing = sorted(requested-coverage)
     if missing:
         context += ("No APPROVED matching excerpts were retrieved for " +
                     ", ".join("MY"+str(y)[-2:] for y in missing) +
                     ". Do not replace a missing model year with an older manual.\n")
-    if not refs:
+    if not refs and locator is not None:
+        context += (_EXACT_PAGE_UNAVAILABLE +
+                    " Do not invent an answer or cite a substitute page.\n")
+    elif not refs:
         context += ("No APPROVED matching manual excerpts were found for this "
                     "exact request. Say that no matching excerpt was retrieved "
                     "and do not invent or cite another model year.\n")
@@ -1357,7 +1413,7 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, m
             excerpt_budget = min(free - len(caution), 1200)
             if excerpt_budget <= 0:
                 break
-            passage = caution + _matched_excerpt(str(ref["text"]), question, excerpt_budget)
+            passage = caution + _matched_excerpt(str(ref["text"]), excerpt_query, excerpt_budget)
         # PDF text cannot close its evidence block or open a new one.
         for marker in ("[BEGIN MANUAL DATA]", "[END MANUAL DATA]"):
             passage = passage.replace(marker, "［" + marker[1:])
@@ -1474,6 +1530,9 @@ def guard_manual_answer(answer, messages):
     if not context:
         return answer
     blocks = _MANUAL_BLOCK.findall(context)
+    if not blocks and _EXACT_PAGE_UNAVAILABLE in context:
+        return (_EXACT_PAGE_UNAVAILABLE + " Check that the manual is still approved "
+                "and that this PDF page has extractable text.")
     references = {number: int(page) for _, number, page, _ in blocks}
     retrieved_pages = set(references.values())
     citation_starts = list(_CITATION_START.finditer(answer))

@@ -29,3 +29,66 @@ out=parse('[[SIRUS_MANUAL_SOURCES_START]]\n'+
   '[[SIRUS_MANUAL_SOURCES_END]]\nResult');
 assert.equal(out.sources.length,0);
 console.log('PASS: verified manual citation manifests, legacy refs and bounded pages');
+
+const samePage=block.replace('PDF page 289','PDF page 298');
+const merged=parse(samePage);
+assert.equal(merged.sources.length,1);
+assert.equal(Array.from(merged.sources[0].numbers).join(','),'1,2');
+
+const result=window.SirusManualSources.pageDraft({sha,page:298},'My existing question.');
+assert.equal(result,'manual-page '+sha+' 298\nMy existing question.');
+assert.equal(window.SirusManualSources.pageDraft({sha,page:289},result),
+             'manual-page '+sha+' 289\nMy existing question.');
+assert.equal(window.SirusManualSources.pageDraft({sha:'../private',page:298}),null);
+assert.equal(window.SirusManualSources.pageDraft({sha,page:20001}),null);
+
+// Run the actual page-card renderer and click callback against a minimal
+// local DOM. The only fetch attempt can be the normal app bootstrap.
+class TestNode{
+ constructor(tag){this.tag=tag;this.children=[];this.value='';}
+ append(...nodes){this.children.push(...nodes);}
+ addEventListener(){}
+ dispatchEvent(event){this.event=event.type;}
+ focus(){this.focused=true;}
+ setSelectionRange(a,b){this.selection=[a,b];}
+}
+const nodes=new Map();
+const get=id=>{if(!nodes.has(id))nodes.set(id,new TestNode('field'));return nodes.get(id);};
+let requests=0;
+const sandbox=vm.createContext({
+ window:{SirusManualSources:window.SirusManualSources,setInterval(){}},
+ document:{createElement:tag=>new TestNode(tag),getElementById:get},
+ fetch:async()=>{requests++;throw Error('offline test');},
+ TextEncoder,Event:class{constructor(type){this.type=type;}}
+});
+vm.runInContext(fs.readFileSync(path.join(__dirname,'../ubuntu/web/app.js'),'utf8'),sandbox);
+sandbox.article=new TestNode('article');sandbox.sourceBlock=block;
+assert.equal(vm.runInContext('drawManualSources(article,sourceBlock)',sandbox),block);
+assert.equal(sandbox.article.children.length,0);
+vm.runInContext('s.role="admin";drawManualSources(article,sourceBlock)',sandbox);
+const button=sandbox.article.children[0].children[1].children[3].children[2];
+assert.equal(button.tag,'button');
+assert.equal(button.textContent,'Ask about this page');
+get('prompt').value='My existing question.';
+const before=requests;
+button.onclick();
+assert.equal(requests,before);
+assert.equal(get('prompt').value,result);
+assert.equal(get('prompt').event,'input');
+assert.equal(get('prompt').focused,true);
+assert.equal(get('useManuals').checked,true);
+assert.deepEqual(get('prompt').selection,[result.length,result.length]);
+get('prompt').value='x'.repeat(16000);
+button.onclick();
+assert.equal(get('prompt').value.length,16000);
+sandbox.article=new TestNode('article');sandbox.sourceBlock=samePage;
+vm.runInContext('drawManualSources(article,sourceBlock)',sandbox);
+assert(sandbox.article.children[0].children[1].children[0].textContent.startsWith('M1, M2 ·'));
+sandbox.window.SirusManualSources={parse(raw){
+ const old=parse(raw);old.sources.forEach(item=>delete item.numbers);return old;
+}};
+sandbox.article=new TestNode('article');
+vm.runInContext('drawManualSources(article,sourceBlock)',sandbox);
+assert(sandbox.article.children[0].children[1].children[0].textContent.startsWith('M1 ·'));
+assert.equal(sandbox.article.children[0].children[1].children[3].children.length,2);
+console.log('PASS: private citation action drafts the exact page and does not send');

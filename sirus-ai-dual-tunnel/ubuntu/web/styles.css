@@ -38,6 +38,7 @@
 .manual-source-links{display:flex;flex-wrap:wrap;gap:15px}
 .manual-source-links a,.reader-back{color:#76caff;text-decoration:underline;text-underline-offset:3px;font-size:12px}
 .manual-source-links a:hover,.reader-back:hover{color:#dbf5ff}
+.manual-source-links .manual-page-question{font-size:12px;padding:3px 8px}
 .manual-reader{min-height:100dvh;background:#07111d}
 .manual-header{display:flex;align-items:center;gap:22px;padding:18px 25px;background:#0d1e32;border-bottom:1px solid #2b465f}
 .manual-header h1{font-size:17px;margin:0;overflow-wrap:anywhere}

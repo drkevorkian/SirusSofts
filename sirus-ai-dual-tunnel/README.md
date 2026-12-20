@@ -307,3 +307,19 @@ expiry and Mac fallback. Upgrade the output gateway's worker-label allowlist
 before allowing any Windows output. Neither enrollment nor the options on their
 own change public ingress or authorize worker-side tools. Keep the existing Mac
 launcher and gateway backups until end-to-end verification is complete.
+
+### Follow up on the exact page of an approved manual
+
+In an administrator chat, **Ask about this page** on a retrieved PDF card
+adds a page selector to the draft and enables manual lookup. It stays a
+draft until you send it. Add your question beneath the selector. The
+manual worker uses only the currently approved PDF and the specified
+physical PDF page, not a new general search. It can use approved text from
+that page even if the page is not yet in the derived search index. A missing
+or revoked excerpt, an ambiguous older reference, or a page without
+extracted text returns no manual answer; use the image-only viewer to inspect
+the original page. No unseen text or page is inferred.
+
+For older interfaces, the equivalent first line is
+`manual-page <PDF SHA256 from the citation> <PDF page number>` followed by
+your question on the next line. Ordinary manual searches are unchanged.

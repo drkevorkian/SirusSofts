@@ -20,7 +20,8 @@ function drawManualSources(article,raw){
  section.append(el('h3','Retrieved PDF pages'));
  for(const item of sources){
   const card=el('div','');card.className='manual-source-card';
-  const title=el('strong','M'+item.number+' · '+item.title);
+  const labels=(item.numbers||[item.number]).map(n=>'M'+n).join(', ');
+  const title=el('strong',labels+' · '+item.title);
   const desc=el('span','PDF page '+item.page);
   const image=document.createElement('img');
   image.alt=item.title+', PDF page '+item.page;
@@ -34,6 +35,25 @@ function drawManualSources(article,raw){
   whole.href='/Gentoo/AI/manual.html?sha='+item.sha+'&page=1';
   whole.target='_blank';whole.rel='noopener noreferrer';
   links.append(pageLink,whole);
+  if(typeof window.SirusManualSources.pageDraft==='function'){
+   const askPage=el('button','Ask about this page');
+   askPage.type='button';askPage.className='manual-page-question';
+   askPage.onclick=()=>{
+    if(s.role!=='admin'||s.busy||s.uploading)return;
+    const field=$('prompt'),draft=window.SirusManualSources.pageDraft(item,field.value);
+    if(draft===null)return;
+    if(new TextEncoder().encode(draft).length>16000){
+     status('Shorten your draft before adding the selected manual page.');return;
+    }
+    field.value=draft;
+    $('useManuals').checked=true;
+    field.dispatchEvent(new Event('input'));
+    field.focus();
+    field.setSelectionRange(draft.length,draft.length);
+    status('Selected PDF page '+item.page+'. Add your question, then send.');
+   };
+   links.append(askPage);
+  }
   card.append(title,desc,image,links);section.append(card);
  }
  article.append(section);return prose;
