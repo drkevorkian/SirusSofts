@@ -338,3 +338,13 @@ The receipt expires after an hour and is discarded when it belongs to a
 different signed-in account or the job is no longer available. Guest chats and
 other tabs continue to use the existing behavior. If connection failed before
 the browser received a job ID, check the saved conversation before retrying.
+
+### Unicode replies through the durable output channel
+
+Gen Two bounds newly queued answer events in UTF-8 bytes, not character
+count, so long multilingual replies stay below the website's per-event
+limit. A fragment never splits a Unicode code point; ordered fragments
+join back to the exact original text. Short answers retain one terminal
+event, and the writer commits a complete answer with its terminal state
+in one transaction. The gateway protocol and existing website limits are
+unchanged. This does not rewrite historical outbox events.

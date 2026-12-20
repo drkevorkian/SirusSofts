@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 
@@ -301,44 +302,96 @@ class TestSirusAI(unittest.TestCase):
                 ai.CPU,ai.NVIDIA,ai.AMD,ai.OUT=old
 
     def test_long_inference_response_transport_preserves_content(self):
-        # A completion larger than the old 16,000-character limit must survive
-        # the Gentoo SQLite outbox, Ubuntu gateway and event storage exactly.
+        # Verify both legacy ASCII and Unicode through the real loopback
+        # gateway and its website snapshot, including the PHP byte gate.
         with tempfile.TemporaryDirectory() as td:
             input_db = str(Path(td, 'input.sqlite3'))
             output_db = str(Path(td, 'events.sqlite3'))
             ai.init_db(input_db)
             out.init_db(output_db)
-            job_id = 'd' * 32
-            content = 'Large response: ' + ('AI-' * 17000)
-            with ai.db_connect(input_db) as con:
-                ai.add_completed_events(con, job_id, content, 'amd2')
-                rows = con.execute('SELECT seq,type,content,worker FROM outbox ORDER BY seq').fetchall()
-            self.assertGreater(len(rows), 3)
-            self.assertTrue(all(len(row[2]) <= ai.OUTPUT_CHUNK_CHARS for row in rows))
-            self.assertEqual(rows[-1][1], 'completed')
-            self.assertEqual(rows[-1][2], '')
-            self.assertEqual(''.join(row[2] for row in rows if row[1] == 'chunk'), content)
             gateway = server(out.Handler)
             gateway.db = output_db
             gateway.secret = 'a' * 64
+            base = 'http://127.0.0.1:%d' % gateway.server_port
             try:
-                for seq, kind, fragment, worker in rows:
-                    status, _ = request('http://127.0.0.1:%d/internal/push' % gateway.server_port,
-                                        {'job_id': job_id, 'seq': seq, 'type': kind,
-                                         'content': fragment, 'worker': worker},
-                                        {'X-Sirus-AI-Token': gateway.secret})
-                    self.assertEqual(status, 200)
-                with out.connect(output_db) as con:
-                    received = con.execute(
-                        'SELECT seq,kind,content,worker FROM events WHERE job_id=? ORDER BY seq',
-                        (job_id,)).fetchall()
-                self.assertEqual(len(received), len(rows))
-                self.assertEqual(''.join(row[2] for row in received if row[1] == 'chunk'), content)
-                self.assertEqual(received[-1][1], 'completed')
-                self.assertTrue(all(row[3] == 'amd2' for row in received))
+                cases = (
+                    ('d' * 32, 'Large response: ' + ('AI-' * 17000)),
+                    ('e' * 32, ('A' * (ai.OUTPUT_CHUNK_BYTES - 1)) + ('🙂界éé' * 5100)),
+                )
+                for job_id, content in cases:
+                    with self.subTest(job=job_id[0]):
+                        with ai.db_connect(input_db) as con:
+                            ai.add_event(con, job_id, 1, 'queued')
+                            ai.add_event(con, job_id, 2, 'started', '', 'amd2')
+                            ai.add_completed_events(con, job_id, content, 'amd2')
+                            rows = con.execute(
+                                'SELECT seq,type,content,worker FROM outbox WHERE job_id=? ORDER BY seq',
+                                (job_id,)).fetchall()
+                        self.assertGreater(len(rows), 5)
+                        self.assertTrue(all(len(row[2].encode('utf-8')) <= ai.OUTPUT_CHUNK_BYTES for row in rows))
+                        if job_id.startswith('e'):
+                            self.assertEqual(rows[2][2], 'A' * (ai.OUTPUT_CHUNK_BYTES - 1))
+                            self.assertTrue(rows[3][2].startswith('🙂'))
+                        self.assertEqual(rows[-1][1:3], ('completed', ''))
+                        for seq, kind, fragment, worker in rows:
+                            status, _ = request(base + '/internal/push',
+                                                {'job_id': job_id, 'seq': seq, 'type': kind,
+                                                 'content': fragment, 'worker': worker},
+                                                {'X-Sirus-AI-Token': gateway.secret})
+                            self.assertEqual(status, 200)
+                        status, data = request(base + '/api/out/snapshot/' + job_id)
+                        self.assertEqual(status, 200)
+                        events = data['events']
+                        self.assertEqual(len(events), len(rows))
+                        # The website collector skips >16,000-byte events
+                        # and cannot advance past a missing sequence number.
+                        accepted = [event for event in events
+                                    if len(event['content'].encode('utf-8')) <= 16000]
+                        self.assertEqual([event['seq'] for event in accepted], list(range(1, len(rows)+1)))
+                        self.assertEqual(''.join(event['content'] for event in accepted
+                                                 if event['type'] in ('chunk', 'completed')), content)
+                        self.assertEqual(accepted[-1]['type'], 'completed')
+                        self.assertEqual(accepted[-1]['worker'], 'amd2')
             finally:
                 gateway.shutdown()
                 gateway.server_close()
+
+    def test_multibyte_short_answer_and_invalid_utf8_storage_boundaries(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = str(Path(td, 'input.sqlite3'))
+            ai.init_db(db)
+            one = 'é' * (ai.OUTPUT_CHUNK_BYTES // 2)
+            with ai.db_connect(db) as con:
+                ai.add_completed_events(con, 'a' * 32, one, 'amd2')
+                self.assertEqual(con.execute('SELECT seq,type,content FROM outbox').fetchall(),
+                                 [(3, 'completed', one)])
+                with self.assertRaisesRegex(ValueError, 'not valid UTF-8'):
+                    ai.add_completed_events(con, 'b' * 32, one + chr(0xd800), 'amd2')
+                self.assertEqual(con.execute('SELECT count(*) FROM outbox').fetchone(), (1,))
+
+    def test_failed_fragment_write_rolls_back_entire_result(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = str(Path(td, 'input.sqlite3'))
+            secret = Path(td, 'secret')
+            secret.write_text('a' * 64)
+            ai.init_db(db)
+            engine = ai.Engine(db, str(secret))
+            messages = [{'role': 'user', 'content': 'Synthetic question.'}]
+            job = engine.enqueue(messages, 'auto')
+            with ai.db_connect(db) as con:
+                con.execute("""CREATE TRIGGER reject_second_chunk BEFORE INSERT ON outbox
+                            WHEN NEW.type='chunk' AND NEW.seq=4
+                            BEGIN SELECT RAISE(ABORT, 'fixture fragment write failed'); END""")
+            with (patch.object(ai, 'choose_worker', return_value=('amd', ai.AMD)),
+                  patch.object(ai, 'fit_interactive_prompt', return_value=(messages, 192)),
+                  patch.object(ai, 'chat', return_value='🙂' * ai.OUTPUT_CHUNK_BYTES)):
+                self.assertTrue(engine.run_one())
+            with ai.db_connect(db) as con:
+                self.assertEqual(con.execute('SELECT state FROM jobs WHERE id=?', (job,)).fetchone(),
+                                 ('error',))
+                events = con.execute('SELECT seq,type FROM outbox WHERE job_id=? ORDER BY seq',
+                                     (job,)).fetchall()
+            self.assertEqual(events, [(1, 'queued'), (2, 'started'), (3, 'error')])
 
     def test_long_generation_does_not_set_fixed_max_tokens(self):
         seen = {}

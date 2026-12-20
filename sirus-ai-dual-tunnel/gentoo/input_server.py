@@ -86,7 +86,7 @@ WORKER_LOCKS = {url: threading.RLock() for url in RESEARCH_WORKERS.values()}
 OUT = 'http://127.0.0.1:18084/internal/push'
 MAX_BYTES = 128 * 1024
 MAX_TEXT = 16000  # Existing input message validation; not an output limit.
-OUTPUT_CHUNK_CHARS = 8192  # Bounded transfer packets, unlimited count per answer.
+OUTPUT_CHUNK_BYTES = 8192  # UTF-8 bytes; below the website's 16,000-byte event limit.
 MAX_OUTPUT_ACK_BYTES = 256
 MAX_CONTEXT_MESSAGES = 20
 STALE_JOB_LIMIT = 30
@@ -424,14 +424,23 @@ def add_completed_events(con, job_id, answer, worker):
     responses use sequential chunk events and a final completed sentinel.
     The output gateway must support chunks before this agent is deployed.
     """
-    if len(answer) <= OUTPUT_CHUNK_CHARS:
+    try:
+        encoded = answer.encode('utf-8')
+    except UnicodeEncodeError as exc:
+        raise ValueError('Model answer is not valid UTF-8.') from exc
+    if len(encoded) <= OUTPUT_CHUNK_BYTES:
         add_event(con, job_id, 3, 'completed', answer, worker)
         return
-    seq = 3
-    for offset in range(0, len(answer), OUTPUT_CHUNK_CHARS):
-        add_event(con, job_id, seq, 'chunk',
-                  answer[offset:offset + OUTPUT_CHUNK_CHARS], worker)
+    seq, offset = 3, 0
+    while offset < len(encoded):
+        end = min(offset + OUTPUT_CHUNK_BYTES, len(encoded))
+        # Do not split a UTF-8 code point. Retain the original exact bytes;
+        # do not drop text, insert replacements or change normalization.
+        while end < len(encoded) and (encoded[end] & 0xc0) == 0x80:
+            end -= 1
+        add_event(con, job_id, seq, 'chunk', encoded[offset:end].decode('utf-8'), worker)
         seq += 1
+        offset = end
     add_event(con, job_id, seq, 'completed', '', worker)
 
 
@@ -1130,10 +1139,14 @@ class Engine:
                 # model fully answered. Put this before any streamed fragments.
                 answer = _INCOMPLETE_ANSWER_NOTICE + '\n\n' + answer
             with db_connect(self.db) as con:
+                # Stage the entire result and its terminal state together.
+                # A failed later fragment must not leave an undeliverable job.
+                con.execute('BEGIN IMMEDIATE')
                 con.execute("UPDATE jobs SET state='completed' WHERE id=?", (job_id,))
                 add_completed_events(con, job_id, answer, worker)
         except Exception as exc:
             with db_connect(self.db) as con:
+                con.execute('BEGIN IMMEDIATE')
                 con.execute("UPDATE jobs SET state='error' WHERE id=?", (job_id,))
                 add_event(con, job_id, 3, 'error', str(exc)[:500], worker)
         return True
