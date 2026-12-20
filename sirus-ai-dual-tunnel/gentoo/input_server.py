@@ -590,6 +590,17 @@ def fit_interactive_prompt(url, raw_messages, build, max_tokens=None, *, use_man
     raise RuntimeError("Question and approved context exceed the local model window; shorten the question or start a new conversation")
 
 
+class GenerationResponseError(RuntimeError):
+    """A submitted generation returned no usable answer; never resubmit it."""
+
+
+class _LengthCappedAnswer(str):
+    """Keep the legacy string interface while carrying the model's length signal."""
+
+
+_INCOMPLETE_ANSWER_NOTICE = 'Incomplete answer: the model reached its output limit.'
+
+
 def chat(url, messages, timeout=None, model_id=DEFAULT_MODEL, max_tokens=None,
          *, include_metrics=False, sampling_profile=DEFAULT_SAMPLING):
     # Context capacity is chosen by the model server, not fixed to 768 tokens here.
@@ -619,9 +630,23 @@ def chat(url, messages, timeout=None, model_id=DEFAULT_MODEL, max_tokens=None,
         if sampling_profile.reasoning_effort is not None:
             require_reasoning_effort(url, model_id, sampling_profile.reasoning_effort, timeout)
         with local_open(url + '/v1/chat/completions', data=payload, timeout=timeout) as r:
-            data = json.load(r)
-    content=str(data['choices'][0]['message']['content'])
-    return (content,model_token_metrics(data)) if include_metrics else content
+            try:
+                data = json.load(r)
+            except ValueError as exc:
+                raise GenerationResponseError('Model returned an unreadable response.') from exc
+    try:
+        choice = data['choices'][0]
+        content = choice['message']['content']
+        length_capped = choice.get('finish_reason') == 'length'
+    except (IndexError, KeyError, TypeError) as exc:
+        raise GenerationResponseError('Model returned an unreadable response.') from exc
+    if not isinstance(content, str) or not content.strip():
+        reason = ('The model reached its output limit before returning answer text.'
+                  if length_capped else 'The model returned no answer text.')
+        raise GenerationResponseError(reason)
+    if include_metrics:
+        return content,model_token_metrics(data)
+    return _LengthCappedAnswer(content) if length_capped else content
 
 
 class OutputDispatchStatus:
@@ -1066,6 +1091,10 @@ class Engine:
                     fit_completed = True
                     answer = chat(url,prompt_messages,model_id=model_id,max_tokens=token_cap,
                                   sampling_profile=sampling_profile)
+            except GenerationResponseError:
+                # The inference call already returned; a different worker
+                # must not generate a second reply for the same job.
+                raise
             except (TimeoutError, OSError, urllib.error.URLError, ValueError, KeyError, RuntimeError) as exc:
                 if worker == 'windows':
                     # Fail over only before generation was attempted. On an
@@ -1090,9 +1119,14 @@ class Engine:
             # The retrieved source list is independently verified. A weak local
             # model must not falsely deny all manual access when those excerpts
             # were included. Do not manufacture missing repair steps.
+            length_capped = isinstance(answer, _LengthCappedAnswer)
             answer = repair_false_no_access(answer, prompt_messages)
             answer = guard_manual_answer(answer, prompt_messages)
             answer = include_source_manifest(answer, prompt_messages)
+            if length_capped:
+                # Completion is a transport sentinel, not a claim that the
+                # model fully answered. Put this before any streamed fragments.
+                answer = _INCOMPLETE_ANSWER_NOTICE + '\n\n' + answer
             with db_connect(self.db) as con:
                 con.execute("UPDATE jobs SET state='completed' WHERE id=?", (job_id,))
                 add_completed_events(con, job_id, answer, worker)

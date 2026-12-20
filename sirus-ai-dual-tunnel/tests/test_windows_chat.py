@@ -132,6 +132,15 @@ class WindowsChatTests(unittest.TestCase):
             ("approved_manual_extra", "mac", "completed", [ai.MAC_RESEARCH]),
             ("before_generation", "mac", "completed", [ai.MAC_RESEARCH]),
             ("ambiguous_timeout", "windows", "error", [ai.WINDOWS_CHAT]),
+            ("normal_stop", "windows", "completed", [ai.WINDOWS_CHAT]),
+            ("length_capped", "windows", "completed", [ai.WINDOWS_CHAT]),
+            ("mac_length_capped", "mac", "completed", [ai.MAC_RESEARCH]),
+            ("null_content", "windows", "error", [ai.WINDOWS_CHAT]),
+            ("blank_content", "windows", "error", [ai.WINDOWS_CHAT]),
+            ("non_text_content", "windows", "error", [ai.WINDOWS_CHAT]),
+            ("no_choices", "windows", "error", [ai.WINDOWS_CHAT]),
+            ("unreadable_json", "windows", "error", [ai.WINDOWS_CHAT]),
+            ("length_without_text", "windows", "error", [ai.WINDOWS_CHAT]),
         )
         for scenario, expected_worker, expected_state, expected_generations in cases:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
@@ -152,7 +161,8 @@ class WindowsChatTests(unittest.TestCase):
                                      "auto", use_manuals=use_manuals,
                                      manual_query="synthetic" if use_manuals else "")
                 windows = Mock()
-                windows.available.return_value = scenario != "no_lease"
+                windows.available.return_value = scenario not in ("no_lease", "mac_length_capped")
+                long_answer = "Fixture reply " * 3000
                 generations = []
                 contacted = []
 
@@ -182,7 +192,24 @@ class WindowsChatTests(unittest.TestCase):
                         "/tokenize": {"tokens": [1] * 128},
                         "/v1/chat/completions": {"choices": [{"message": {"content": "Fixture reply"}}]},
                     }[suffix]
-                    response = io.BytesIO(json.dumps(payload).encode())
+                    if suffix == "/v1/chat/completions":
+                        if scenario == "no_choices":
+                            payload["choices"] = []
+                        if payload["choices"]:
+                            choice = payload["choices"][0]
+                            if scenario == "normal_stop":
+                                choice["finish_reason"] = "stop"
+                            if scenario in ("length_capped", "mac_length_capped", "length_without_text"):
+                                choice["finish_reason"] = "length"
+                                choice["message"]["content"] = long_answer if scenario == "length_capped" else (
+                                    None if scenario == "length_without_text" else "Fixture reply")
+                            if scenario in ("null_content", "blank_content", "non_text_content"):
+                                choice["message"]["content"] = {
+                                    "null_content": None, "blank_content": "  ", "non_text_content": ["invalid"],
+                                }[scenario]
+                    response = io.BytesIO(
+                        b"not valid JSON" if suffix == "/v1/chat/completions" and scenario == "unreadable_json"
+                        else json.dumps(payload).encode())
                     response.status = 200
                     yield response
 
@@ -192,11 +219,58 @@ class WindowsChatTests(unittest.TestCase):
                     self.assertTrue(engine.run_one())
                 with ai.db_connect(db) as con:
                     state, worker = con.execute("SELECT state,worker FROM jobs WHERE id=?", (job,)).fetchone()
+                    events = con.execute("SELECT seq,type,content,worker FROM outbox WHERE job_id=? ORDER BY seq",
+                                         (job,)).fetchall()
                 self.assertEqual((state, worker), (expected_state, expected_worker))
+                terminal = events[-1]
+                self.assertEqual(terminal[1], expected_state)
+                if scenario in ("length_capped", "mac_length_capped"):
+                    displayed = "".join(content for _, kind, content, _ in events if kind in ("chunk", "completed"))
+                    expected = "Incomplete answer: the model reached its output limit.\n\n" + (
+                        long_answer if scenario == "length_capped" else "Fixture reply")
+                    self.assertEqual(displayed, expected)
+                    if scenario == "length_capped":
+                        self.assertEqual(terminal[2], "")
+                        self.assert_website_snapshot(directory, job, events, expected)
+                elif scenario in ("ready", "normal_stop"):
+                    self.assertEqual(terminal[2], "Fixture reply")
+                elif scenario in ("null_content", "blank_content", "non_text_content"):
+                    self.assertEqual(terminal[2], "The model returned no answer text.")
+                elif scenario == "length_without_text":
+                    self.assertEqual(terminal[2], "The model reached its output limit before returning answer text.")
+                elif scenario in ("no_choices", "unreadable_json"):
+                    self.assertEqual(terminal[2], "Model returned an unreadable response.")
                 self.assertEqual(generations, expected_generations)
                 self.assertLessEqual(set(contacted), {ai.WINDOWS_CHAT, ai.MAC_RESEARCH})
                 if scenario in ("manual", "no_lease", "approved_manual_extra"):
                     self.assertNotIn(ai.WINDOWS_CHAT, contacted)
+
+    def assert_website_snapshot(self, directory, job, events, expected):
+        # Exercise the loopback gateway JSON snapshot consumed by the CMS.
+        # The persisted API status remains complete, but the answer is marked.
+        from test_stack import out, request, server
+        output_db = str(Path(directory, "events.db"))
+        out.init_db(output_db)
+        gateway = server(out.Handler)
+        gateway.db = output_db
+        gateway.secret = "a" * 64
+        base = "http://127.0.0.1:%d" % gateway.server_port
+        try:
+            for seq, kind, content, worker in events:
+                status, _ = request(base + "/internal/push",
+                                    {"job_id": job, "seq": seq, "type": kind,
+                                     "content": content, "worker": worker},
+                                    {"X-Sirus-AI-Token": gateway.secret})
+                self.assertEqual(status, 200)
+            status, data = request(base + "/api/out/snapshot/" + job)
+            self.assertEqual(status, 200)
+            self.assertEqual(data["events"][-1]["type"], "completed")
+            self.assertEqual(data["events"][-1]["worker"], "windows")
+            self.assertEqual("".join(e["content"] for e in data["events"]
+                                     if e["type"] in ("chunk", "completed")), expected)
+        finally:
+            gateway.shutdown()
+            gateway.server_close()
 
 
 if __name__ == "__main__":
