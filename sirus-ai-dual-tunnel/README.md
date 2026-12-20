@@ -272,3 +272,35 @@ The legacy `--apply` path refuses if an explicit index selection marker exists
 or recovery path. Do not remove a marker to work around the refusal. Use only
 the separately qualified staged transaction once an actual OpenRC adapter and
 target recovery procedure have been verified.
+
+### Optional Windows chat beside the Mac
+
+The default Mac-only launcher is unchanged. An explicitly enrolled Windows
+endpoint can be selected for ordinary chat in that launcher with all three
+options: `--windows-chat-cert`, `--windows-chat-key-file`, and
+`--windows-chat-ready-file`. The only Windows destination is
+`https://127.0.0.1:18589` through the private SSH forward; the TLS certificate
+must verify for IPv4 loopback. Use a dedicated self-signed Windows certificate,
+not a general issuer bundle, and enroll its public certificate from a verified
+local source. Keep the private key on Windows. Provision the separate bearer key
+locally or over an already trusted administrative channel, not in shell
+history, chat, Git or the public VPS. The Gen Two bearer file must have no
+world access or group write access, and may be root-owned with group-read
+permission for the service.
+
+An absent, stale, unsafe or not explicitly renewed root-owned availability
+file keeps Windows out of routing. It is not an SSINC telemetry signal, and
+does not detect games, movies, or desktop use by itself. Only renew the lease
+when the owner has opted in and the workstation is eligible. Windows must
+advertise the exact requested model ID for the approved model, not rename an
+unrelated model to impersonate it. Manual retrieval and locally augmented
+knowledge remain on the Mac. If Windows is unavailable or prompt preparation
+fails, Gen Two uses the Mac. A timeout once generation may have started does
+not trigger a duplicate generation.
+
+Before activating Windows routing, independently verify the authorized Windows
+TLS listener, bearer denial and success through the tunnel, availability lease
+expiry and Mac fallback. Upgrade the output gateway's worker-label allowlist
+before allowing any Windows output. Neither enrollment nor the options on their
+own change public ingress or authorize worker-side tools. Keep the existing Mac
+launcher and gateway backups until end-to-end verification is complete.

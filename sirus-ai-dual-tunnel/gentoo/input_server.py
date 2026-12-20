@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 import sqlite3
+import ssl
 import stat
 import sys
 import threading
@@ -49,6 +50,9 @@ NVIDIA = 'http://127.0.0.1:18486'
 AMD = 'http://127.0.0.1:18487'
 LOCAL_WORKERS = {'nvidia': NVIDIA, 'amd': AMD, 'cpu': CPU}
 MAC_RESEARCH = 'http://127.0.0.1:18588'
+WINDOWS_CHAT = 'https://127.0.0.1:18589'
+WINDOWS_PATHS = frozenset(('/health', '/v1/models', '/props', '/apply-template', '/tokenize', '/v1/chat/completions'))
+WINDOWS_CHAT_CLIENT = None
 MAC_ENABLE = Path('/etc/sirus-ai-dual/mac-research.enabled')
 AMD2_RESEARCH = 'http://127.0.0.1:18488'
 AMD2_ENABLE = Path('/etc/sirus-ai-dual/amd2-research.enabled')
@@ -223,14 +227,71 @@ def init_db(path):
 
 
 def assert_local_worker_url(url):
+    if url == WINDOWS_CHAT and WINDOWS_CHAT_CLIENT is not None:
+        return
     parts = urlsplit(url)
     if (parts.scheme != 'http' or parts.hostname != '127.0.0.1'
             or parts.username or parts.password or parts.path or parts.query or not parts.port):
         raise ValueError('Only explicit IPv4 localhost inference workers are allowed')
 
 
+def read_windows_chat_key(path):
+    # No symlinks, device reads, or world-accessible keys. Read from the
+    # descriptor we validated; a changed pathname cannot substitute content.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as key_file:
+        meta = os.fstat(key_file.fileno())
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid not in (0, os.geteuid())
+                or meta.st_mode & 0o037):
+            raise ValueError('Unsafe Windows inference key permissions')
+        key = key_file.read(67)
+        if not re.fullmatch(rb'[a-fA-F0-9]{64}(?:\r?\n)?', key):
+            raise ValueError('Invalid Windows inference key')
+        return key.decode('ascii').rstrip('\r\n')
+
+
+class WindowsChatClient:
+    def __init__(self, cert, key_file, ready_file):
+        # Trust only the enrolled worker certificate, not system CAs. Verify
+        # the loopback IP SAN; a process taking the port cannot receive a key.
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.load_verify_locations(cafile=cert)
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                                  NoRedirect, urllib.request.HTTPSHandler(context=tls))
+        self.key = read_windows_chat_key(key_file)
+        self.ready_file = Path(ready_file)
+
+    def available(self):
+        # A local operator-controlled lease is not SSINC telemetry. No lease,
+        # elapsed lease, or questionable ownership means Windows gets no job.
+        try:
+            meta = self.ready_file.lstat()
+            age = time.time() - meta.st_mtime
+            return (stat.S_ISREG(meta.st_mode) and meta.st_uid == 0
+                    and not meta.st_mode & 0o022 and 0 <= age <= 30)
+        except OSError:
+            return False
+
+    def open(self, url, data, timeout):
+        if url not in {WINDOWS_CHAT + path for path in WINDOWS_PATHS}:
+            raise ValueError('Unavailable Windows inference endpoint')
+        if not self.available():
+            raise RuntimeError('Windows inference is not currently available')
+        headers = {'Authorization': 'Bearer ' + self.key}
+        if data is not None:
+            headers['Content-Type'] = 'application/json'
+        req = urllib.request.Request(url, data=data, headers=headers,
+                                     method='POST' if data is not None else 'GET')
+        return self.opener.open(req, timeout=timeout)
+
+
 def local_open(url, *, data=None, timeout=3):
     parts = urlsplit(url)
+    if parts.scheme == 'https' and parts.netloc == '127.0.0.1:18589':
+        if WINDOWS_CHAT_CLIENT is None:
+            raise ValueError('Windows inference is not enrolled')
+        return WINDOWS_CHAT_CLIENT.open(url, data, timeout)
     if parts.scheme != 'http' or parts.hostname != '127.0.0.1':
         raise ValueError('External inference endpoints are forbidden')
     req = urllib.request.Request(url, data=data,
@@ -264,7 +325,7 @@ def worker_healthy(url, timeout=0.7):
     try:
         with local_open(url + '/health', timeout=timeout) as response:
             return response.status == 200
-    except (OSError, urllib.error.URLError, TimeoutError):
+    except (OSError, urllib.error.URLError, TimeoutError, RuntimeError):
         return False
 
 
@@ -334,6 +395,17 @@ def choose_mac_chat_worker(target, model_id):
         if not worker_healthy(MAC_RESEARCH) or model_id not in local_model_ids(MAC_RESEARCH):
             raise RuntimeError('Private Mac chat worker is unavailable or has the wrong model')
     return 'mac', MAC_RESEARCH
+
+
+def choose_private_chat_worker(target, model_id, use_manuals, has_extra_knowledge):
+    # Never send the approved private corpus to a Windows enrollment intended
+    # for ordinary chat. Unsupported model IDs go to the existing Mac path.
+    if (target == 'auto' and not use_manuals and not has_extra_knowledge
+            and WINDOWS_CHAT_CLIENT is not None and WINDOWS_CHAT_CLIENT.available()):
+        with worker_slot(WINDOWS_CHAT):
+            if worker_healthy(WINDOWS_CHAT) and model_id in local_model_ids(WINDOWS_CHAT):
+                return 'windows', WINDOWS_CHAT
+    return choose_mac_chat_worker(target, model_id)
 
 
 def add_event(con, job_id, seq, kind, content='', worker=''):
@@ -972,7 +1044,8 @@ class Engine:
             policy = dict(model_id=model_id,preferred_gpu='amd',gpu_only=self.gpu_only,
                           interactive_amd2=self.interactive_amd2,serialize_probes=True)
             if getattr(self, 'mac_chat_only', False):
-                worker, url = choose_mac_chat_worker(target, model_id)
+                worker, url = choose_private_chat_worker(
+                    target, model_id, use_manuals, self.knowledge is not None and not skip_knowledge)
             else:
                 worker, url = choose_worker(job_id, target, self.gpu_percent, **policy)
             with db_connect(self.db) as con:
@@ -988,13 +1061,19 @@ class Engine:
                     answer = chat(url,prompt_messages,model_id=model_id,max_tokens=token_cap,
                                   sampling_profile=sampling_profile)
             except (TimeoutError, OSError, urllib.error.URLError, ValueError, KeyError, RuntimeError) as exc:
-                if not fit_completed:
-                    raise
-                if target != 'auto' or worker in ('cpu', 'mac'):
-                    raise RuntimeError('Inference request failed on ' + worker) from exc
-                # Retry at most once, on an independently healthy eligible endpoint.
-                worker, url = choose_worker(job_id, target, self.gpu_percent,
-                                            exclude=(worker,), **policy)
+                if worker == 'windows':
+                    # Fail over only before generation was attempted. On an
+                    # ambiguous timeout, never duplicate a submitted job.
+                    if fit_completed:
+                        raise RuntimeError('Windows inference did not complete') from exc
+                    worker, url = choose_mac_chat_worker(target, model_id)
+                else:
+                    if not fit_completed:
+                        raise
+                    if target != 'auto' or worker in ('cpu', 'mac'):
+                        raise RuntimeError('Inference request failed on ' + worker) from exc
+                    worker, url = choose_worker(job_id, target, self.gpu_percent,
+                                                exclude=(worker,), **policy)
                 with db_connect(self.db) as con:
                     con.execute('UPDATE jobs SET worker=? WHERE id=?', (worker, job_id))
                 with worker_slot(url):
@@ -1107,6 +1186,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path in ('/healthz', '/api/in/health'):
             mac_only = getattr(self.server.engine, 'mac_chat_only', False) is True
             workers = {'mac': MAC_RESEARCH} if mac_only else {'cpu': CPU, 'nvidia': NVIDIA, 'amd': AMD}
+            if mac_only and WINDOWS_CHAT_CLIENT is not None:
+                workers['windows'] = WINDOWS_CHAT
             healthy={key:worker_healthy(url) for key,url in workers.items()}
             models={key:local_model_ids(url) if healthy[key] else [] for key,url in workers.items()}
             dispatcher = getattr(self.server.engine, 'output_dispatch_status', None)
@@ -1118,7 +1199,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status = 'ok' if self.path == '/healthz' or ready else 'degraded'
             self.respond(200, {'status':status, 'channel':'input', 'workers':healthy,
                 'models':models, 'local_only':True,
-                'inference_host': 'Private Mac via Gentoo loopback' if mac_only else 'Gentoo localhost llama.cpp',
+                'inference_host': ('Private Windows and Mac via Gentoo loopback'
+                    if 'windows' in workers else 'Private Mac via Gentoo loopback'
+                    if mac_only else 'Gentoo localhost llama.cpp'),
                 'gpu_task_target_percent':self.server.engine.gpu_percent,
                 'ready':ready, 'output_dispatcher':delivery,
                 'chat_only':getattr(self.server.engine, 'chat_only', False)})
@@ -1319,6 +1402,7 @@ def manual_index_loop(stop, index=None):
 
 
 def main():
+    global WINDOWS_CHAT_CLIENT
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=18082)
     ap.add_argument('--db', default='/var/lib/sirus-ai-dual/input.sqlite3')
@@ -1329,6 +1413,9 @@ def main():
     ap.add_argument('--gpu-only', action='store_true', help='Disallow CPU inference and research')
     ap.add_argument('--mac-chat-only', action='store_true',
                     help='Use only the private Mac chat worker; requires --chat-only and --workers 1')
+    ap.add_argument('--windows-chat-key-file', help='Private Windows worker bearer-key file')
+    ap.add_argument('--windows-chat-cert', help='Enrolled Windows worker TLS certificate')
+    ap.add_argument('--windows-chat-ready-file', help='Trusted, short-lived Windows availability lease')
     ap.add_argument('--interactive-amd2', action='store_true',
                     help='Allow the locally enrolled second AMD worker as an interactive fallback')
     ap.add_argument('--workers', type=int, default=2)
@@ -1345,6 +1432,14 @@ def main():
     if args.mac_chat_only and (not args.chat_only or args.workers != 1
                                or args.gpu_only or args.interactive_amd2):
         ap.error('--mac-chat-only requires --chat-only --workers 1 and no GPU-only or AMD2 option')
+    windows_options = (args.windows_chat_cert, args.windows_chat_key_file, args.windows_chat_ready_file)
+    if any(windows_options):
+        if not all(windows_options) or not args.mac_chat_only:
+            ap.error('Windows chat requires Mac-only chat and all three Windows settings')
+        try:
+            WINDOWS_CHAT_CLIENT = WindowsChatClient(*windows_options)
+        except (OSError, ValueError):
+            ap.error('Windows chat enrollment cannot be loaded')
     try:
         sampling = SamplingProfile(args.sampling_temperature, args.sampling_top_k,
                                    args.sampling_top_p, args.sampling_min_p, args.sampling_seed,

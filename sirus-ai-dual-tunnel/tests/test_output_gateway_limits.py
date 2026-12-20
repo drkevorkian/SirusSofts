@@ -62,8 +62,8 @@ class OutputLimitsTests(unittest.TestCase):
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
 
-            def push(seq, kind, worker, content='', token=server.secret):
-                body = dict(job_id=self.job, seq=seq, type=kind, worker=worker, content=content)
+            def push(seq, kind, worker, content='', token=server.secret, job=self.job):
+                body = dict(job_id=job, seq=seq, type=kind, worker=worker, content=content)
                 request = Request(base + '/internal/push', json.dumps(body).encode(),
                                   headers={'Content-Type':'application/json',
                                            'X-Sirus-AI-Token':token})
@@ -89,6 +89,17 @@ class OutputLimitsTests(unittest.TestCase):
                                   for e in events],
                                  [(2, 'started', 'mac', ''),
                                   (3, 'completed', 'mac', 'Synthetic reply')])
+                win_job = 'b' * 32
+                with self.assertRaises(HTTPError) as denied:
+                    push(2, 'started', 'windows', token='', job=win_job)
+                self.assertEqual(denied.exception.code, 403)
+                push(2, 'started', 'windows', job=win_job)
+                push(3, 'completed', 'windows', 'Windows fixture', job=win_job)
+                with urlopen(base + '/api/out/snapshot/' + win_job + '?after=1',
+                             timeout=2) as response:
+                    rows = json.load(response)['events']
+                self.assertEqual([(r['worker'], r['type']) for r in rows],
+                                 [('windows', 'started'), ('windows', 'completed')])
             finally:
                 server.shutdown()
                 thread.join(timeout=2)
