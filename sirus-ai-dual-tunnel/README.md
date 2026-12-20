@@ -323,3 +323,18 @@ the original page. No unseen text or page is inferred.
 For older interfaces, the equivalent first line is
 `manual-page <PDF SHA256 from the citation> <PDF page number>` followed by
 your question on the next line. Ordinary manual searches are unchanged.
+
+### Resume a submitted website chat after a refresh
+
+A signed-in chat in the same browser tab reconnects to its existing request
+after a refresh once Jarvis acknowledged submission. The tab keeps a short-lived
+receipt (account label, conversation ID, job ID and time), not a copy of the
+question, response or login credentials. Jarvis resumes polling that existing
+job; refreshing does not submit the question again. Completion is still saved
+by the usual server-side conversation path, and reconnecting does not require a
+new inference request.
+
+The receipt expires after an hour and is discarded when it belongs to a
+different signed-in account or the job is no longer available. Guest chats and
+other tabs continue to use the existing behavior. If connection failed before
+the browser received a job ID, check the saved conversation before retrying.

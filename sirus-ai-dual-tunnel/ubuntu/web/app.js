@@ -1,6 +1,6 @@
 'use strict';
 const API='/ai/api', $=id=>document.getElementById(id);
-const s={role:'guest',csrf:'',models:{},categories:[],id:null,convs:[],msgs:[],guest:[],busy:false,job:null,attachments:[],uploading:false,renameTarget:null,deletedView:false,deleted:[],researchSelected:null,researchLast:null,researchOffset:0,researchDraft:null};
+const s={role:'guest',username:null,csrf:'',models:{},categories:[],id:null,convs:[],msgs:[],guest:[],busy:false,job:null,attachments:[],uploading:false,renameTarget:null,deletedView:false,deleted:[],researchSelected:null,researchLast:null,researchOffset:0,researchDraft:null};
 const el=(tag,t)=>{const n=document.createElement(tag);n.textContent=String(t);return n;};
 async function api(path,method='GET',body=null){
  const opt={method,credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}};
@@ -8,7 +8,8 @@ async function api(path,method='GET',body=null){
  if(body instanceof FormData)opt.body=body;
  else if(body!==null){opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body);}
  const res=await fetch(API+path,opt),data=await res.json().catch(()=>({error:'Bad server response'}));
- if(!res.ok)throw Error(data.error||'Request rejected');return data;
+ if(!res.ok){const error=Error(data.error||'Request rejected');error.status=res.status;throw error;}
+ return data;
 }
 function status(t){$('progress').textContent=t;}
 function panel(id){for(const n of ['messages','knowledgePanel','memoryPanel','documentPanel','researchPanel'])$(n).hidden=n!==id;}
@@ -209,6 +210,7 @@ function inventory(){
 }
 async function loadState(){
  const data=await api('/state');s.role=data.role;s.csrf=data.csrf;
+ s.username=typeof data.username==='string'&&data.username?data.username:null;
  s.categories=data.categories||[];s.models=data.models||{};
  const roleText=s.role==='admin'?'Administrator':s.role==='user'?'Registered user':'Guest · limited chat';
  $('roleLabel').textContent=roleText+
@@ -519,6 +521,92 @@ window.setInterval(async()=>{
     !s.attachments.some(a=>a.status==='queued'||a.status==='processing')||document.hidden)return;
  try{await refreshAttachments();}catch(_){}
 },3500);
+const ACTIVE_JOB_KEY='sirus-ai-active-job-v1';
+const ACTIVE_JOB_ID=/^[0-9a-f]{32}$/;
+const ACTIVE_JOB_TTL_MS=60*60*1000;
+function forgetActiveJob(job=null){
+ try{
+  if(job!==null&&JSON.parse(sessionStorage.getItem(ACTIVE_JOB_KEY)||'null')?.job!==job)return;
+  sessionStorage.removeItem(ACTIVE_JOB_KEY);
+ }catch(_){}
+}
+function rememberActiveJob(job,conversation){
+ if(s.role==='guest'||!s.username||!ACTIVE_JOB_ID.test(job)||!ACTIVE_JOB_ID.test(conversation))return;
+ try{sessionStorage.setItem(ACTIVE_JOB_KEY,JSON.stringify({
+  job,conversation,role:s.role,username:s.username,started:Date.now()
+ }));}catch(_){}
+}
+function resumableJob(){
+ let receipt;
+ try{receipt=JSON.parse(sessionStorage.getItem(ACTIVE_JOB_KEY)||'null');}
+ catch(_){forgetActiveJob();return null;}
+ if(!receipt)return null;
+ const valid=s.role!=='guest'&&!!s.username&&receipt.role===s.role&&receipt.username===s.username&&
+  typeof receipt.job==='string'&&ACTIVE_JOB_ID.test(receipt.job)&&
+  typeof receipt.conversation==='string'&&ACTIVE_JOB_ID.test(receipt.conversation)&&
+  Number.isSafeInteger(receipt.started)&&receipt.started<=Date.now()&&
+  Date.now()-receipt.started<ACTIVE_JOB_TTL_MS;
+ if(!valid){forgetActiveJob();return null;}
+ return receipt;
+}
+function finishWatching(job){
+ if(s.job!==job)return false;
+ forgetActiveJob(job);s.busy=false;s.job=null;inventory();renderAttachments();
+ return true;
+}
+async function watchJob(job,conversation){
+ while(s.busy&&s.job===job){
+  try{
+   const info=await api('/jobs/'+job);
+   if(s.job!==job)return;
+   if(info.state==='completed'){
+    if(s.role==='guest'){
+     s.msgs.push({role:'assistant',content:info.output||'(empty answer)'});
+     s.guest=s.msgs.slice(-5);
+     try{sessionStorage.setItem('sirus-ai-guest-history',JSON.stringify(s.guest));}catch(_){}
+    }else{
+     const saved=await api('/conversations/'+conversation);
+     if(s.job!==job||s.id!==conversation)return;
+     s.msgs=saved.messages||[];
+    }
+    if(!finishWatching(job))return;
+    draw();status('Completed on '+(info.worker||'local worker'));
+    if(s.role!=='guest')try{await refreshConversations();}catch(_){}
+    try{await loadState();}catch(_){}
+    return;
+   }
+   if(info.state==='error'){
+    if(finishWatching(job))status('Inference failed. Check the saved conversation before retrying.');
+    return;
+   }
+   status(info.state==='running'?'Generating on Gentoo…':'Queued for inference…');
+  }catch(e){
+   if(s.job!==job)return;
+   if([401,403,404,410].includes(e.status)){
+    if(finishWatching(job))status('The saved request is no longer available. Check the conversation before retrying.');
+    return;
+   }
+   status('Waiting for output: '+e.message);
+  }
+  await new Promise(resolve=>setTimeout(resolve,1700));
+ }
+}
+function resumeActiveJob(){
+ const saved=resumableJob();
+ if(!saved||s.busy)return false;
+ s.busy=true;s.job=saved.job;s.id=saved.conversation;
+ s.msgs=[];s.attachments=[];
+ nav();panel('messages');draw();renderAttachments();inventory();
+ status('Reconnecting to the request already sent…');
+ // The saved job remains authorized by the server. Loading its conversation
+ // for display is best-effort and must not overwrite a newer terminal result.
+ void api('/conversations/'+saved.conversation).then(info=>{
+  if(s.job!==saved.job||s.id!==saved.conversation)return;
+  s.msgs=info.messages||[];draw();
+ }).catch(()=>{});
+ void watchJob(saved.job,saved.conversation);
+ return true;
+}
 async function send(event){
  event.preventDefault();if(s.busy)return;
  const text=$('prompt').value.trim();if(!text)return;
@@ -538,28 +626,11 @@ async function send(event){
    use_manuals:s.role==='admin'&&$('useManuals').checked};
   if(s.role==='guest')body.history=s.guest;else body.conversation_id=s.id;
   const result=await api('/jobs','POST',body);s.job=result.job_id;
+  const conversation=s.id;
+  rememberActiveJob(s.job,conversation);
   // Update the sidebar title after the message is stored, not after inference.
   if(s.role!=='guest')try{await refreshConversations();}catch(_){}
-  while(s.busy&&s.job===result.job_id){
-   try{
-    const info=await api('/jobs/'+s.job);
-    if(info.state==='completed'){
-     if(s.role==='guest'){
-      s.msgs.push({role:'assistant',content:info.output||'(empty answer)'});
-      s.guest=s.msgs.slice(-5);
-      sessionStorage.setItem('sirus-ai-guest-history',JSON.stringify(s.guest));
-     }else{s.msgs=(await api('/conversations/'+s.id)).messages||[];await refreshConversations();}
-     s.busy=false;s.job=null;draw();inventory();renderAttachments();await loadState();
-     status('Completed on '+(info.worker||'local worker'));return;
-    }
-    if(info.state==='error'){
-     s.busy=false;s.job=null;inventory();renderAttachments();
-     status('Inference failed. Check the saved conversation before retrying.');return;
-    }
-    status(info.state==='running'?'Generating on Gentoo…':'Queued for inference…');
-   }catch(e){status('Waiting for output: '+e.message);}
-   await new Promise(resolve=>setTimeout(resolve,1700));
-  }
+  await watchJob(s.job,conversation);
  }catch(e){s.busy=false;s.job=null;inventory();renderAttachments();status(e.message);}
 }
 $('composer').onsubmit=send;
@@ -646,9 +717,15 @@ $('uploadForm').onsubmit=async e=>{
 (async()=>{
  try{await loadState();
   if(s.role==='guest'){
+   forgetActiveJob();
    try{const old=JSON.parse(sessionStorage.getItem('sirus-ai-guest-history')||'[]');
     if(Array.isArray(old))s.msgs=s.guest=old.slice(-5);}catch(_){}}
-  else{await refreshConversations();if(s.convs.length)await openConversation(s.convs[0].id);}
+  else if(resumeActiveJob()){
+   try{await refreshConversations();}catch(_){}
+  }else{
+   await refreshConversations();
+   if(s.convs.length)await openConversation(s.convs[0].id);
+  }
   nav();draw();
   if(s.role==='admin' &&
      new URLSearchParams(window.location.search).get('view')==='research')
