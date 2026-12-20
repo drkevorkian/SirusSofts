@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -82,10 +83,12 @@ class TestKnowledgeHandoff(unittest.TestCase):
         self.assertEqual([rec["text"] for rec in records], ["Torque fixture"])
 
 
-    def run_form_status(self, *args, relay_port=None):
+    def run_form_status(self, *args, relay_port=None, fixture=None):
         env = os.environ | {"SIRUS_KNOWLEDGE_TEST":"1", "SIRUS_CMS_PRIVATE_ROOT":self.temp.name,
                             "SIRUS_AI_KNOWLEDGE_RELAY_PORT":str(relay_port or self.server.server_port)}
         cmd = shlex.split(env["SIRUS_PHP_PUBLISH_COMMAND"])
+        if fixture is not None:
+            cmd[-1] = str(fixture)
         result = subprocess.run(cmd+["--show-flash", *args], env=env, timeout=12,
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
@@ -99,6 +102,20 @@ class TestKnowledgeHandoff(unittest.TestCase):
         message = self.run_form_status(relay_port="not-configured")
         self.assertEqual(message, "Nothing sent. The private Jarvis relay or publisher key is not configured.")
         self.assertEqual(self.destination.read_bytes(), self.previous)
+
+    @unittest.skipUnless(os.environ.get("SIRUS_PHP_PUBLISH_COMMAND"), "PHP publisher not provided")
+    def test_incomplete_release_redirects_without_sending(self):
+        cms = Path(__file__).resolve().parents[2] / "CMS"
+        for module in ("ai_knowledge_handoff.php", "ai_knowledge_batch.php"):
+            with self.subTest(module=module), tempfile.TemporaryDirectory() as directory:
+                stage = Path(directory)
+                shutil.copytree(cms / "app", stage / "app", ignore=shutil.ignore_patterns(module))
+                (stage / "tests").mkdir()
+                fixture = stage / "tests" / "ai_knowledge_handoff_fixture.php"
+                shutil.copyfile(cms / "tests" / fixture.name, fixture)
+                self.assertEqual(self.run_form_status(fixture=fixture),
+                                 "Nothing sent. The Jarvis publisher is incomplete on this website release.")
+                self.assertEqual(self.destination.read_bytes(), self.previous)
 
     @unittest.skipUnless(os.environ.get("SIRUS_PHP_PUBLISH_COMMAND"), "PHP publisher not provided")
     def test_rejected_publish_redirects_without_claiming_delivery(self):

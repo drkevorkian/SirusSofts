@@ -130,7 +130,14 @@ function cms_ai_post(PDO $db,string $action):never {
     if($action==='ai_evidence')cms_ai_evidence_post($db,$_POST);
     if($action==='ai_procedure_review')cms_ai_procedures_post($db,$_POST);
     if($action==='publish_knowledge'){
-        require_once __DIR__.'/ai_knowledge_handoff.php';
+        try {
+            // Report load failures below without printing filesystem paths before redirect.
+            @require_once __DIR__.'/ai_knowledge_handoff.php';
+        } catch(Throwable $error){
+            error_log('Jarvis knowledge publisher unavailable: '.get_class($error));
+            cms_flash('Nothing sent. The Jarvis publisher is incomplete on this website release.','error');
+            cms_go('/admin/ai');
+        }
         try {
             $count=cms_ai_send_knowledge($db);
         } catch(CmsJarvisRelayUnavailable $error){
