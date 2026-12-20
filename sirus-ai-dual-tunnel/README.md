@@ -293,8 +293,11 @@ file keeps Windows out of routing. It is not an SSINC telemetry signal, and
 does not detect games, movies, or desktop use by itself. Only renew the lease
 when the owner has opted in and the workstation is eligible. Windows must
 advertise the exact requested model ID for the approved model, not rename an
-unrelated model to impersonate it. Manual retrieval and locally augmented
-knowledge remain on the Mac. If Windows is unavailable or prompt preparation
+unrelated model to impersonate it. Gen Two always performs manual retrieval.
+Manual-backed prompts default to the Mac; `--windows-approved-manuals` explicitly
+lets the enrolled Windows worker receive selected approved excerpts. Do not enable
+it for an unapproved device. The manual library remains on Gen Two, and separately
+configured knowledge augmentation still uses the Mac. If Windows is unavailable or prompt preparation
 fails, Gen Two uses the Mac. A timeout once generation may have started does
 not trigger a duplicate generation.
 

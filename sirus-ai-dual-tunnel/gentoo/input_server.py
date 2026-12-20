@@ -397,10 +397,12 @@ def choose_mac_chat_worker(target, model_id):
     return 'mac', MAC_RESEARCH
 
 
-def choose_private_chat_worker(target, model_id, use_manuals, has_extra_knowledge):
-    # Never send the approved private corpus to a Windows enrollment intended
-    # for ordinary chat. Unsupported model IDs go to the existing Mac path.
-    if (target == 'auto' and not use_manuals and not has_extra_knowledge
+def choose_private_chat_worker(target, model_id, use_manuals, has_extra_knowledge,
+                               *, windows_approved_manuals=False):
+    # An explicit local opt-in covers approved excerpts, not any separately
+    # configured knowledge file. Keep the library and retrieval on Gen Two.
+    if (target == 'auto' and (not use_manuals or windows_approved_manuals is True)
+            and not has_extra_knowledge
             and WINDOWS_CHAT_CLIENT is not None and WINDOWS_CHAT_CLIENT.available()):
         with worker_slot(WINDOWS_CHAT):
             if worker_healthy(WINDOWS_CHAT) and model_id in local_model_ids(WINDOWS_CHAT):
@@ -650,9 +652,12 @@ class OutputDispatchStatus:
 class Engine:
     def __init__(self, db, secret, gpu_percent=90, knowledge_file=None, *,
                  gpu_only=False, interactive_amd2=False, sampling_profile=DEFAULT_SAMPLING,
-                 manual_index=None, mac_chat_only=False):
+                 manual_index=None, mac_chat_only=False, windows_approved_manuals=False):
         if mac_chat_only and (gpu_only or interactive_amd2):
             raise ValueError('Mac-only chat is incompatible with GPU-only or interactive AMD2')
+        if windows_approved_manuals and not mac_chat_only:
+            raise ValueError('Approved Windows manuals require private chat mode')
+        self.windows_approved_manuals = windows_approved_manuals
         if type(sampling_profile) is not SamplingProfile:
             raise ValueError('Invalid local sampling profile')
         self.sampling_profile = sampling_profile
@@ -1045,7 +1050,8 @@ class Engine:
                           interactive_amd2=self.interactive_amd2,serialize_probes=True)
             if getattr(self, 'mac_chat_only', False):
                 worker, url = choose_private_chat_worker(
-                    target, model_id, use_manuals, self.knowledge is not None and not skip_knowledge)
+                    target, model_id, use_manuals, self.knowledge is not None and not skip_knowledge,
+                    windows_approved_manuals=getattr(self, 'windows_approved_manuals', False))
             else:
                 worker, url = choose_worker(job_id, target, self.gpu_percent, **policy)
             with db_connect(self.db) as con:
@@ -1416,6 +1422,8 @@ def main():
     ap.add_argument('--windows-chat-key-file', help='Private Windows worker bearer-key file')
     ap.add_argument('--windows-chat-cert', help='Enrolled Windows worker TLS certificate')
     ap.add_argument('--windows-chat-ready-file', help='Trusted, short-lived Windows availability lease')
+    ap.add_argument('--windows-approved-manuals', action='store_true',
+                    help='Allow the enrolled Windows chat worker to receive approved manual excerpts')
     ap.add_argument('--interactive-amd2', action='store_true',
                     help='Allow the locally enrolled second AMD worker as an interactive fallback')
     ap.add_argument('--workers', type=int, default=2)
@@ -1433,6 +1441,8 @@ def main():
                                or args.gpu_only or args.interactive_amd2):
         ap.error('--mac-chat-only requires --chat-only --workers 1 and no GPU-only or AMD2 option')
     windows_options = (args.windows_chat_cert, args.windows_chat_key_file, args.windows_chat_ready_file)
+    if args.windows_approved_manuals and not all(windows_options):
+        ap.error('Approved Windows manuals require all three Windows enrollment options')
     if any(windows_options):
         if not all(windows_options) or not args.mac_chat_only:
             ap.error('Windows chat requires Mac-only chat and all three Windows settings')
@@ -1455,7 +1465,8 @@ def main():
     init_db(args.db)
     engine = Engine(args.db,args.secret,args.gpu_percent,args.knowledge_file,
                     gpu_only=args.gpu_only,interactive_amd2=args.interactive_amd2,
-                    sampling_profile=sampling, manual_index=manual_index, mac_chat_only=args.mac_chat_only)
+                    sampling_profile=sampling, manual_index=manual_index, mac_chat_only=args.mac_chat_only,
+                    windows_approved_manuals=args.windows_approved_manuals)
     engine.chat_only = args.chat_only
     for _ in range(args.workers):
         threading.Thread(target=engine.worker_loop, daemon=True).start()

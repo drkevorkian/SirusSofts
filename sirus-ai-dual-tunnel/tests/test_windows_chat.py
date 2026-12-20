@@ -127,6 +127,9 @@ class WindowsChatTests(unittest.TestCase):
             ("offline", "mac", "completed", [ai.MAC_RESEARCH]),
             ("no_lease", "mac", "completed", [ai.MAC_RESEARCH]),
             ("manual", "mac", "completed", [ai.MAC_RESEARCH]),
+            ("approved_manual", "windows", "completed", [ai.WINDOWS_CHAT]),
+            ("approved_manual_offline", "mac", "completed", [ai.MAC_RESEARCH]),
+            ("approved_manual_extra", "mac", "completed", [ai.MAC_RESEARCH]),
             ("before_generation", "mac", "completed", [ai.MAC_RESEARCH]),
             ("ambiguous_timeout", "windows", "error", [ai.WINDOWS_CHAT]),
         )
@@ -136,8 +139,15 @@ class WindowsChatTests(unittest.TestCase):
                 secret = Path(directory) / "secret"
                 secret.write_text("x" * 32)
                 ai.init_db(db)
-                engine = ai.Engine(db, secret, mac_chat_only=True)
-                use_manuals = scenario == "manual"
+                approved = scenario.startswith("approved_manual")
+                engine = ai.Engine(db, secret, mac_chat_only=True, windows_approved_manuals=approved)
+                if scenario == "approved_manual_extra":
+                    engine.knowledge = Mock()
+                    engine.knowledge.augment_messages.side_effect = lambda messages, profile: messages
+                use_manuals = scenario == "manual" or approved
+                excerpt = {"role": "system", "content": "Synthetic approved excerpt only."}
+                def augment(messages, *_a, **_k):
+                    return [excerpt, *messages]
                 job = engine.enqueue([{"role": "user", "content": "Synthetic question."}],
                                      "auto", use_manuals=use_manuals,
                                      manual_query="synthetic" if use_manuals else "")
@@ -153,12 +163,14 @@ class WindowsChatTests(unittest.TestCase):
                     suffix = "/" + suffix
                     contacted.append(base)
                     if base == ai.WINDOWS_CHAT:
-                        if scenario == "offline":
+                        if scenario in ("offline", "approved_manual_offline"):
                             raise OSError("synthetic disconnect")
                         if scenario == "before_generation" and suffix == "/props":
                             raise OSError("synthetic disconnect")
                     if suffix == "/v1/chat/completions":
                         generations.append(base)
+                        if use_manuals:
+                            self.assertIn(excerpt, json.loads(kwargs["data"])["messages"])
                         if scenario == "ambiguous_timeout":
                             raise TimeoutError("synthetic timeout")
                     model = "other" if base == ai.WINDOWS_CHAT and scenario == "wrong_model" else ai.DEFAULT_MODEL
@@ -176,14 +188,14 @@ class WindowsChatTests(unittest.TestCase):
 
                 with (patch.object(ai, "WINDOWS_CHAT_CLIENT", windows),
                       patch.object(ai, "local_open", side_effect=endpoint),
-                      patch.object(ai, "augment_manuals", side_effect=lambda m, *_a, **_k: m)):
+                      patch.object(ai, "augment_manuals", side_effect=augment)):
                     self.assertTrue(engine.run_one())
                 with ai.db_connect(db) as con:
                     state, worker = con.execute("SELECT state,worker FROM jobs WHERE id=?", (job,)).fetchone()
                 self.assertEqual((state, worker), (expected_state, expected_worker))
                 self.assertEqual(generations, expected_generations)
                 self.assertLessEqual(set(contacted), {ai.WINDOWS_CHAT, ai.MAC_RESEARCH})
-                if scenario in ("manual", "no_lease"):
+                if scenario in ("manual", "no_lease", "approved_manual_extra"):
                     self.assertNotIn(ai.WINDOWS_CHAT, contacted)
 
 

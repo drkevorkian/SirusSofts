@@ -54,6 +54,15 @@ class ChatOnlyTests(unittest.TestCase):
         self.assertTrue(engine.chat_only)
         self.assertEqual(targets, [engine.worker_loop, engine.dispatch_loop])
 
+    def test_windows_manual_consent_requires_windows_enrollment(self):
+        flags = ["input_server.py", "--chat-only", "--mac-chat-only", "--workers", "1",
+                 "--windows-approved-manuals"]
+        with (patch.object(sys, "argv", flags), patch.object(sys, "stderr", io.StringIO()),
+              patch.object(ai, "init_db") as init, self.assertRaises(SystemExit) as exc):
+            ai.main()
+        self.assertEqual(exc.exception.code, 2)
+        init.assert_not_called()
+
     def test_mac_only_health_does_not_probe_gpu(self):
         handler = object.__new__(ai.Handler)
         handler.path = "/api/in/health"
