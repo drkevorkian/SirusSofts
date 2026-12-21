@@ -23,13 +23,15 @@ function drawManualSources(article,raw){
   const card=el('div','');card.className='manual-source-card';
   const labels=(item.numbers||[item.number]).map(n=>'M'+n).join(', ');
   const title=el('strong',labels+' · '+item.title);
-  const desc=el('span','PDF page '+item.page);
+  const reference=item.reference==='referenced'?'Referenced in answer':
+   item.reference==='retrieved'?'Retrieved only':'Reference use unknown';
+  const desc=el('span','PDF page '+item.page+' · '+reference);
   const image=document.createElement('img');
   image.alt=item.title+', PDF page '+item.page;
   image.loading='lazy';image.decoding='async';
   image.src='/ai/api/manuals/page/'+item.sha+'/'+item.page+'?size=preview';
   const links=el('div','');links.className='manual-source-links';
-  const pageLink=el('a','View cited page');
+  const pageLink=el('a','View PDF page');
   pageLink.href='/Gentoo/AI/manual.html?sha='+item.sha+'&page='+item.page;
   pageLink.target='_blank';pageLink.rel='noopener noreferrer';
   const whole=el('a','View entire manual');

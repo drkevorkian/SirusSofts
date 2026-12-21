@@ -1,5 +1,21 @@
 'use strict';
 /* Pure, CSP-safe citation parsing. URL authorization happens server-side. */
+function referencedNumbers(prose){
+ const numbers=new Set();let fenced=null;
+ for(const line of prose.split(/\r?\n/)){
+  const fence=/^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if(fence){
+   if(!fenced){fenced=fence[1];continue;}
+   if(fence[1][0]===fenced[0]&&fence[1].length>=fenced.length&&!fence[2].trim())fenced=null;
+   continue;
+  }
+  if(fenced||/^ {0,3}>|^(?: {4}|\t)/.test(line))continue;
+  const text=line.replace(/`+[^`]*`+/g,'');
+  for(const match of text.matchAll(/(?<!\\)\[M([1-9][0-9]?)\s*(?:[,;:]\s*(?:pp?\.?|pages?)\s*\d{1,5}(?:\s*[-–]\s*\d{1,5})?)?\s*\]/gi))
+   numbers.add(Number(match[1]));
+ }
+ return numbers;
+}
 window.SirusManualSources=Object.freeze({
  parse(content){
   const sourceText=String(content||'');
@@ -23,6 +39,10 @@ window.SirusManualSources=Object.freeze({
    }
    const source={number,numbers:[number],title:match[2],page,sha};
    seen.set(key,source);sources.push(source);
+  }
+  const cited=hasManifest?referencedNumbers(prose):null;
+  for(const source of sources){
+   source.reference=cited?(source.numbers.some(number=>cited.has(number))?'referenced':'retrieved'):'unknown';
   }
   return {prose,sources};
  },

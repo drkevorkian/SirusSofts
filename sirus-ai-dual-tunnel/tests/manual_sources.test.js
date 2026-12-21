@@ -30,6 +30,14 @@ out=parse('[[SIRUS_MANUAL_SOURCES_START]]\n'+
 assert.equal(out.sources.length,0);
 console.log('PASS: verified manual citation manifests, legacy refs and bounded pages');
 
+const reviewed=block.replace('These pages exist, but the model did not produce a procedure.',
+ 'The instruction refers to [M1, p. 298].\n'+
+ 'Inline `[M2]`, escaped \\[M2], and an unknown reference [M99].\n'+
+ '> A quoted example [M2].\n```text\n[M2]\n```\n    [M2]');
+assert.equal(parse(reviewed).sources[0].reference,'referenced');
+assert.equal(parse(reviewed).sources[1].reference,'retrieved');
+assert.equal(parse(block).sources[0].reference,'retrieved');
+assert.equal(parse('* [M1] Legacy.pdf | PDF page 298 | SHA256 '+sha+'\nAnswer [M1]').sources[0].reference,'unknown');
 const samePage=block.replace('PDF page 289','PDF page 298');
 const merged=parse(samePage);
 assert.equal(merged.sources.length,1);
@@ -66,6 +74,12 @@ sandbox.article=new TestNode('article');sandbox.sourceBlock=block;
 assert.equal(vm.runInContext('drawManualSources(article,sourceBlock)',sandbox),block);
 assert.equal(sandbox.article.children.length,0);
 vm.runInContext('s.role="admin";drawManualSources(article,sourceBlock)',sandbox);
+assert.equal(sandbox.article.children[0].children[1].children[1].textContent,'PDF page 298 · Retrieved only');
+assert.equal(sandbox.article.children[0].children[1].children[3].children[0].textContent,'View PDF page');
+sandbox.article=new TestNode('article');sandbox.sourceBlock=reviewed;
+vm.runInContext('drawManualSources(article,sourceBlock)',sandbox);
+assert.equal(sandbox.article.children[0].children[1].children[1].textContent,'PDF page 298 · Referenced in answer');
+assert.equal(sandbox.article.children[0].children[2].children[1].textContent,'PDF page 289 · Retrieved only');
 const button=sandbox.article.children[0].children[1].children[3].children[2];
 assert.equal(button.tag,'button');
 assert.equal(button.textContent,'Ask about this page');
