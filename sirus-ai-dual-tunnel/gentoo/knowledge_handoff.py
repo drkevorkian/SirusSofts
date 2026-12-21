@@ -3,13 +3,13 @@ import argparse
 import hashlib
 import hmac
 import http.server
-import io
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
 import stat
+import tempfile
 import time
 
 from knowledge_batch import HEADER_BYTES, MAX_BYTES, install_batch
@@ -111,17 +111,25 @@ class PublishHandler(http.server.BaseHTTPRequestHandler):
             if not self.server.claim_nonce(nonce, now, int(timestamp)):
                 return self.send_result(409, {"status": "not_accepted"})
             deadline = time.monotonic() + 20
-            batch = bytearray()
-            while len(batch) < int(length):
-                if time.monotonic() > deadline:
-                    raise TimeoutError("Knowledge batch read deadline elapsed")
-                chunk = self.rfile.read1(min(65536, int(length) - len(batch)))
-                if not chunk:
-                    raise ValueError("Incomplete knowledge batch")
-                batch.extend(chunk)
-            if hashlib.sha256(batch).hexdigest() != digest:
-                raise ValueError("Knowledge batch did not match signed request")
-            count = install_batch(io.BytesIO(batch), self.server.destination)
+            remaining = int(length)
+            checksum = hashlib.sha256()
+            # Authenticate the exact complete wire bytes before parsing. Large
+            # uploads spill privately instead of retaining two copies in RAM.
+            with tempfile.SpooledTemporaryFile(max_size=512 * 1024, mode="w+b",
+                                               dir=self.server.destination.parent) as batch:
+                while remaining:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("Knowledge batch read deadline elapsed")
+                    chunk = self.rfile.read1(min(65536, remaining))
+                    if not chunk:
+                        raise ValueError("Incomplete knowledge batch")
+                    remaining -= len(chunk)
+                    checksum.update(chunk)
+                    batch.write(chunk)
+                if checksum.hexdigest() != digest:
+                    raise ValueError("Knowledge batch did not match signed request")
+                batch.seek(0)
+                count = install_batch(batch, self.server.destination)
         except ValueError:
             return self.send_result(422, {"status": "invalid_batch"})
         except (OSError, sqlite3.Error):

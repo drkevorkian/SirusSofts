@@ -68,6 +68,39 @@ class TestKnowledgeHandoff(unittest.TestCase):
                     client.close()
                 self.assertEqual(self.destination.read_bytes(), self.previous)
 
+    def test_complete_3104_reference_wire_publish_spools_and_keeps_original_on_bad_rows(self):
+        large = lines("fictional torque " * 65)
+        body = 3103 * large + lines("unique-final-reference")
+        self.assertGreater(len(body), 512 * 1024)
+
+        def publish(wire, nonce):
+            timestamp, digest = str(int(time.time())), hashlib.sha256(wire).hexdigest()
+            headers = {"Content-Type": "application/octet-stream", "X-Jarvis-Time": timestamp,
+                       "X-Jarvis-Nonce": nonce, "X-Jarvis-Batch": digest,
+                       "X-Jarvis-Signature": _mac(self.key, "sirus-knowledge-publish-v1",
+                                                    timestamp, nonce, digest, len(wire))}
+            client = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=8)
+            try:
+                client.request("POST", ROUTE, wire, headers)
+                with client.getresponse() as response:
+                    return response.status, json.loads(response.read()), timestamp, digest
+            finally:
+                client.close()
+
+        nonce = "b" * 32
+        status, reply, stamp, digest = publish(pack(body), nonce)
+        self.assertEqual(status, 200)
+        self.assertEqual(reply, {"status": "published", "records": 3104,
+                                 "sha256": digest, "nonce": nonce,
+                                 "receipt": _mac(self.key, "sirus-knowledge-receipt-v1",
+                                                    stamp, nonce, digest, 3104)})
+        self.assertEqual(self.destination.read_bytes(), body)
+        index = KnowledgeIndex.from_file(self.destination)
+        self.assertEqual(index.retrieve("unique-final-reference")[0]["text"], "unique-final-reference")
+        corrupt = 3103 * large + b'{"kind":"invalid"}\n'
+        self.assertEqual(publish(pack(corrupt), "c" * 32)[0], 422)
+        self.assertEqual(self.destination.read_bytes(), body)
+
     @unittest.skipUnless(os.environ.get("SIRUS_PHP_PUBLISH_COMMAND"), "PHP publisher not provided")
     def test_cms_admin_action_publishes_and_audits(self):
         env = os.environ | {"SIRUS_KNOWLEDGE_TEST":"1", "SIRUS_CMS_PRIVATE_ROOT":self.temp.name,
@@ -82,6 +115,21 @@ class TestKnowledgeHandoff(unittest.TestCase):
         records = KnowledgeIndex.from_file(self.destination).records
         self.assertEqual([rec["text"] for rec in records], ["Torque fixture"])
 
+
+    @unittest.skipUnless(os.environ.get("SIRUS_PHP_PUBLISH_COMMAND"), "PHP publisher not provided")
+    def test_cms_admin_publishes_all_3104_reviewed_enabled_references(self):
+        env = os.environ | {"SIRUS_KNOWLEDGE_TEST": "1", "SIRUS_CMS_PRIVATE_ROOT": self.temp.name,
+                            "SIRUS_AI_KNOWLEDGE_RELAY_PORT": str(self.server.server_port)}
+        cmd = shlex.split(env["SIRUS_PHP_PUBLISH_COMMAND"])
+        result = subprocess.run(cmd + ["--large-fixture"], env=env,
+                                timeout=20, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(json.loads(result.stdout), {"action": "ai-knowledge-published",
+                                                     "reference": "records=3104"})
+        index = KnowledgeIndex.from_file(self.destination)
+        self.assertEqual(len(index.records), 3104)
+        self.assertEqual(index.records[-1]["text"], "Final physics fixture")
+        self.assertEqual(index.records[-1]["profile"], "physics")
 
     def run_form_status(self, *args, relay_port=None, fixture=None):
         env = os.environ | {"SIRUS_KNOWLEDGE_TEST":"1", "SIRUS_CMS_PRIVATE_ROOT":self.temp.name,

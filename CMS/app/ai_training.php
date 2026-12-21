@@ -144,7 +144,7 @@ function cms_ai_post(PDO $db,string $action):never {
             cms_flash('Nothing sent. The private Jarvis relay or publisher key is not configured.','error');
             cms_go('/admin/ai');
         } catch(LengthException $error){
-            cms_flash('Nothing sent. The reviewed batch exceeds the Jarvis limit of 3,000 references or 16 MiB.','error');
+            cms_flash('Nothing sent. The reviewed batch exceeds the Jarvis limit of 8,192 references or 16 MiB.','error');
             cms_go('/admin/ai');
         } catch(DomainException $error){
             cms_flash('Nothing sent. No reviewed knowledge is available to publish.','error');

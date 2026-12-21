@@ -7,7 +7,12 @@ The admin/CSRF-protected action sends a complete reviewed, enabled-profile
 snapshot. The publisher key authenticates the request and matching receipt.
 The JSONL byte length, record count and SHA-256 must match; incomplete, empty
 or oversized batches leave the previous file in place. The current reader
-limits are 3,000 references and 16 MiB. The approval count is not the export count.
+limits are 8,192 CMS references and 16 MiB of JSONL. Both limits are hard;
+a snapshot that exceeds either limit is rejected whole, not truncated or
+split. The separate Gen Two native manual index is not sent by this action.
+The receiver uses bounded private spooling and validates every row without
+building a second retrieval index; the runtime builds its index when it
+loads the installed file.
 
 Projects cards take descriptions from synced public GitHub repositories, clamp
 the preview to three lines and show the full text on the detail page. Private
@@ -19,7 +24,10 @@ GitHub descriptions remain hidden; existing curated CMS copy stays available.
    knowledge file. Stage the reviewed CMS tree and Gen Two receiver together.
    Do not rerun the first-time Gentoo installer over the existing input service.
 2. On Gen Two, stage knowledge.py, knowledge_batch.py and knowledge_handoff.py
-   together. Use a non-root account with a private 0700 directory, a 0600 key
+   together. Update the runtime reader and receiver before publishing with
+   the larger CMS limit; an old reader cannot load a snapshot above 3,000.
+   Reserve room for the prior file plus the bounded wire spool and staged
+   candidate (up to about 48 MiB total at the 16 MiB limit). Use a non-root account with a private 0700 directory, a 0600 key
    and a fixed absolute destination. If it shares a 0600 file with the reader,
    use the reader's service account. Entry point, using operator-chosen paths
    and an unused dedicated private port:

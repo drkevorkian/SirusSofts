@@ -3,6 +3,9 @@ declare(strict_types=1);
 
 require_once __DIR__.'/ai_training.php';
 
+const CMS_AI_KNOWLEDGE_MAX_RECORDS = 8192;
+const CMS_AI_KNOWLEDGE_MAX_BYTES = 16 * 1024 * 1024;
+
 /**
  * Produce the complete bounded batch before handing any bytes to a transport.
  * Only the existing reviewed, enabled-profile knowledge selection is used.
@@ -14,7 +17,7 @@ function cms_ai_build_knowledge_batch(PDO $db): string {
     $count=0;
     foreach(cms_ai_export_records($db,'knowledge') as $row){
         $line=json_encode($row,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR)."\n";
-        if(++$count>3000 || strlen($body)+strlen($line)>16*1024*1024){
+        if(++$count>CMS_AI_KNOWLEDGE_MAX_RECORDS || strlen($body)+strlen($line)>CMS_AI_KNOWLEDGE_MAX_BYTES){
             throw new LengthException('Knowledge batch exceeds the reader limits.');
         }
         $body.=$line;

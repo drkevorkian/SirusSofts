@@ -12,6 +12,13 @@ $db->exec('CREATE TABLE cms_ai_documents (id INTEGER PRIMARY KEY, profile TEXT, 
  INSERT INTO cms_ai_profiles VALUES ("mechanics",1);
  INSERT INTO cms_ai_documents VALUES (1,"mechanics","Fixture","","Torque fixture",1),
  (2,"mechanics","Unreviewed","","Restricted fixture",0);');
+if(in_array('--large-fixture',$argv,true)){
+    $db->exec('INSERT INTO cms_ai_profiles VALUES ("physics",1),("science",0);
+       WITH RECURSIVE n(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM n WHERE i<3104)
+       INSERT INTO cms_ai_documents SELECT i,"mechanics","Fixture","","Synthetic service reference",1 FROM n;
+       INSERT INTO cms_ai_documents VALUES (3105,"physics","Fixture","","Final physics fixture",1),
+       (3106,"science","Disabled","", "Do not include disabled reference",1);');
+}
 $_SESSION=in_array('--guest',$argv,true)?[]:['cms_admin_id'=>1,'cms_username'=>'fixture-admin'];
 $showFlash=in_array('--show-flash',$argv,true);
 if(in_array('--break-audit',$argv,true))$db->exec('DROP TABLE cms_audit');

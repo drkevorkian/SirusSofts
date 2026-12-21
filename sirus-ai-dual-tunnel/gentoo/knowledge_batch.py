@@ -7,10 +7,7 @@ import re
 import tempfile
 from typing import BinaryIO
 
-from knowledge import KnowledgeIndex
-
-MAX_BYTES = 16 * 1024 * 1024
-MAX_RECORDS = 3000
+from knowledge import MAX_BYTES, MAX_RECORDS, iter_records
 HEADER_BYTES = 512
 
 
@@ -64,8 +61,7 @@ def install_batch(source: BinaryIO, destination: Path) -> int:
                 raise ValueError("Knowledge batch data does not match manifest")
             handle.flush()
             os.fsync(handle.fileno())
-        index = KnowledgeIndex.from_file(stage)
-        if len(index.records) != count:
+        if sum(1 for _ in iter_records(stage)) != count:
             raise ValueError("Knowledge batch record count does not match manifest")
         os.replace(stage, destination)
         return count

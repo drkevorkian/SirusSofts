@@ -5,9 +5,14 @@ from collections import Counter
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
+import stat
 import threading
+
+MAX_BYTES = 16 * 1024 * 1024
+MAX_RECORDS = 8192
 
 PROFILES=("auto","coding","science","mathematics","physics","time","relativity","finance","mechanics")
 STOP=set("the and for with what from this that which will have does into your about how are when why can you in of on at to".split())
@@ -15,6 +20,49 @@ WORD=re.compile(r"[a-zA-Z][\w+-]*")
 
 def tokens(text):
     return [w.lower() for w in WORD.findall(text) if len(w)>2 and w.lower() not in STOP]
+
+def iter_records(filename):
+    """Validate one bounded JSONL snapshot without loading it into memory first."""
+    path = Path(filename)
+    if not path.is_absolute():
+        raise ValueError("Knowledge file must be an absolute regular file, not a symlink")
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Knowledge file must be an absolute regular file, not a symlink")
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+             | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(os.open(path, flags), "rb") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Knowledge file must be an absolute regular file, not a symlink")
+        if info.st_size > MAX_BYTES:
+            raise ValueError("Knowledge file exceeds 16 MiB")
+        remaining, count = MAX_BYTES, 0
+        while line := file.readline(remaining + 1):
+            remaining -= len(line)
+            if remaining < 0:
+                raise ValueError("Knowledge file exceeds 16 MiB")
+            if not line.strip():
+                continue
+            count += 1
+            if count > MAX_RECORDS:
+                raise ValueError("Knowledge file exceeds 8,192 references")
+            try:
+                row = json.loads(line.decode("utf-8"))
+            except RecursionError:
+                raise ValueError("Malformed knowledge record") from None
+            if (not isinstance(row, dict) or row.get("kind") != "sirus-ai-document-v1"
+                    or row.get("reviewed") is not True or row.get("profile") not in PROFILES[1:]):
+                raise ValueError("Unapproved or malformed knowledge record")
+            text, title, src = row.get("text"), row.get("title"), row.get("source")
+            if (not isinstance(text, str) or not 0 < len(text) <= 60000
+                    or not isinstance(title, str) or not 0 < len(title) <= 160
+                    or not isinstance(src, str) or len(src) > 240
+                    or (src and not src.startswith("https://"))):
+                raise ValueError("Invalid reference fields")
+            if hashlib.sha256(text.encode()).hexdigest() != row.get("sha256"):
+                raise ValueError("Reference integrity check failed")
+            yield dict(text=text, title=title, source=src, profile=row["profile"])
+
 
 class KnowledgeIndex:
     def __init__(self, records):
@@ -27,29 +75,7 @@ class KnowledgeIndex:
 
     @classmethod
     def from_file(cls, filename):
-        path=Path(filename)
-        if not path.is_absolute() or path.is_symlink() or not path.is_file():
-            raise ValueError("Knowledge file must be an absolute regular file, not a symlink")
-        if path.stat().st_size>16*1024*1024:
-            raise ValueError("Knowledge file too large")
-        records=[]
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():continue
-            if len(records)>=3000:raise ValueError("Too many references")
-            row=json.loads(line)
-            if not isinstance(row,dict) or row.get("kind")!="sirus-ai-document-v1" \
-                    or row.get("reviewed") is not True or row.get("profile") not in PROFILES[1:]:
-                raise ValueError("Unapproved or malformed knowledge record")
-            text,title,src=row.get("text"),row.get("title"),row.get("source")
-            if not isinstance(text,str) or not 0<len(text)<=60000 \
-                    or not isinstance(title,str) or not 0<len(title)<=160 \
-                    or not isinstance(src,str) or len(src)>240 \
-                    or (src and not src.startswith("https://")):
-                raise ValueError("Invalid reference fields")
-            if hashlib.sha256(text.encode()).hexdigest()!=row.get("sha256"):
-                raise ValueError("Reference integrity check failed")
-            records.append(dict(text=text,title=title,source=src,profile=row["profile"]))
-        return cls(records)
+        return cls(list(iter_records(filename)))
 
     def retrieve(self,query,profile="auto",limit=3):
         if profile not in PROFILES:raise ValueError("Invalid knowledge profile")

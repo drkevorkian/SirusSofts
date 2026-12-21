@@ -69,6 +69,24 @@ class TestKnowledgeBatch(unittest.TestCase):
             with self.subTest():
                 self.assert_rejected(b)
 
+    def test_full_record_limit_keeps_last_reference_searchable(self):
+        first = lines("Repeated fixture") * (MAX_RECORDS - 1)
+        last = lines("unique-last-spindle-reference")
+        body = first + last
+        self.assertEqual(install_batch(io.BytesIO(pack(body)), self.destination), 8192)
+        self.assertEqual(self.destination.read_bytes(), body)
+        index = KnowledgeIndex.from_file(self.destination)
+        self.assertEqual(len(index.records), MAX_RECORDS)
+        self.assertEqual(index.retrieve("unique-last-spindle-reference", "mechanics")[0]["text"],
+                         "unique-last-spindle-reference")
+        separate = self.destination.parent / "oversized.jsonl"
+        separate.write_bytes(body + last)
+        with self.assertRaisesRegex(ValueError, "8,192"):
+            KnowledgeIndex.from_file(separate)
+        with self.assertRaises(ValueError):
+            install_batch(io.BytesIO(pack(body + last)), self.destination)
+        self.assertEqual(self.destination.read_bytes(), body)
+
     def test_invalid_or_duplicate_manifest_is_rejected(self):
         self.assert_rejected(b"not-a-manifest\n")
         self.assert_rejected(pack(lines("first")).replace(b'"size":', b'"size": 1, "size":'))
