@@ -981,6 +981,8 @@ def _matched_excerpt(text, query, max_chars=1150):
     """Return a window containing the matching instructions, not page preface."""
     if len(text) <= max_chars:
         return text
+    if max_chars < 3:
+        return text[:max(0, max_chars)]
     terms = _topic_terms(query)
     clutch_requested = "clutch" in terms
     broad_wiring = _broad_wiring_lookup(query)
@@ -997,14 +999,22 @@ def _matched_excerpt(text, query, max_chars=1150):
     searchable, offsets = _excerpt_search_text(text)
     terms = [_excerpt_search_text(t)[0] for t in terms]
     positions = {0}
+    # A fixed 200-character lead hides anchors in narrow windows. Keep
+    # useful surrounding text without pushing the actual match out of view.
+    lead = min(200, max_chars // 4)
     for term in anchors[:10]:
         key = _excerpt_search_text(term)[0]
         for match in list(re.finditer(re.escape(key), searchable))[:80]:
-            positions.add(max(0, offsets[match.start()] - 200))
-    best = (float("-inf"), 0)
-    for offset in positions:
-        offset = min(offset, len(text)-max_chars)
-        window, _ = _excerpt_search_text(text[offset:offset+max_chars])
+            positions.add(max(0, offsets[match.start()] - lead))
+    best_score = float("-inf")
+    best_excerpt = ""
+    for offset in sorted(positions):
+        offset = min(offset, len(text)-max_chars+1)
+        prefix = "…" if offset else ""
+        width = max_chars - len(prefix)
+        suffix = "…" if offset + width < len(text) else ""
+        chunk = text[offset:offset+width-len(suffix)]
+        window, _ = _excerpt_search_text(chunk)
         score = sum(min(window.count(t),5) * (5 if t in ("clutch","removal") else 2) for t in terms)
         if broad_wiring and _wiring_text_evidence(window):
             score += 12
@@ -1013,11 +1023,10 @@ def _matched_excerpt(text, query, max_chars=1150):
         if clutch_requested and "clutch" in window and "remove" in window:
             score += 12
         if re.search(r"\btable of contents\b|\.{4,}\s*\d+\b", window):score -= 50
-        if score > best[0]:
-            best = (score, offset)
-    offset = best[1]
-    return ("…" if offset else "") + text[offset:offset+max_chars] + (
-        "…" if offset+max_chars < len(text) else "")
+        if score > best_score:
+            best_score = score
+            best_excerpt = prefix + chunk + suffix
+    return best_excerpt
 
 
 def _current_references(original, refs, query):

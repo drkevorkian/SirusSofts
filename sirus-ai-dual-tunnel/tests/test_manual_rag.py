@@ -1677,6 +1677,36 @@ class ManualRagTests(unittest.TestCase):
         unqualified=f"manual-page {sha} 8"
         self.assertEqual([r["part"] for r in rag.retrieve(unqualified,self.source,self.index)],[1,2,3,4,5])
 
+    def test_exact_page_keeps_late_anchor_without_exceeding_tight_budget(self):
+        sha = "3" * 64
+        phrase = "Lateral hinge calibration uses the indicated alignment mark."
+        excerpt = "Introduction to this chapter. " * 14 + phrase + " General background. " * 14
+        self.add(sha, "Fixture Cabinet Service Manual.pdf", "approved", 1, excerpt, page=8)
+        self.add("4"*64, "Wrong Cabinet Service Manual.pdf", "approved", 1,
+                 "Lateral hinge calibration uses a different mark.", page=8)
+        query = f"manual-page {sha} 8\nExplain lateral hinge calibration."
+        messages = rag.augment([{"role":"user","content":query}],query,self.source,self.index,
+                               max_context=1000)
+        context = messages[0]["content"]
+        self.assertLessEqual(len(context), 1000)
+        blocks = rag._MANUAL_BLOCK.findall(context)
+        self.assertEqual(len(blocks), 1)
+        self.assertIn(phrase, blocks[0][3])
+        self.assertTrue(blocks[0][3].startswith("…"))
+        self.assertTrue(blocks[0][3].endswith("…"))
+        self.assertNotIn("different mark", context)
+        self.assertIn("PDF page 8 | SHA256 " + sha, context)
+
+    def test_excerpt_window_counts_ellipses_in_budget(self):
+        text = "Unrelated introduction. " * 20 + "Charnière orientation validée. " + "Extra. " * 40
+        for budget in (1, 2, 3, 64, 120, 180):
+            with self.subTest(budget=budget):
+                excerpt = rag._matched_excerpt(text, "Charniere orientation", budget)
+                self.assertLessEqual(len(excerpt), budget)
+                if budget >= 64:
+                    self.assertIn("Charnière orientation", excerpt)
+        self.assertEqual(rag._matched_excerpt("Already short", "fic", 30), "Already short")
+
     def test_exact_cited_page_withholds_missing_and_malformed_inputs(self):
         sha = "a" * 64
         self.add(sha, "Fixture Cabinet Service Manual.pdf", "approved", 1,
