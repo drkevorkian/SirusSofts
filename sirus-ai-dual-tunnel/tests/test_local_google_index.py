@@ -48,6 +48,7 @@ class GoogleIndexTests(unittest.TestCase):
             self.assertTrue(all('imported_day' in row for row in rows))
             self.assertEqual(idx.rank_tier('https://education.edu.example.com/x'),2)
             self.assertEqual(idx.rank_tier('https://bootcamp.coloradostate.edu/cpp'),0)
+            self.assertEqual(idx.rank_tier('https://faculty.ksu.edu.sa/course'),0)
             for domain in ('microsoft.com','developers.google.com','codecademy.com','w3schools.com'):
                 self.assertEqual(idx.rank_tier('https://'+domain+'/cpp'),1)
 

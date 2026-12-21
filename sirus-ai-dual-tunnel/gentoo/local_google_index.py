@@ -67,7 +67,7 @@ def ad_marker(attrs):
 
 def rank_tier(url):
     host=(urlsplit(url).hostname or '').casefold().rstrip('.')
-    if host.endswith('.edu') or re.search(r'\.ac\.[a-z]{2}$',host):
+    if host.endswith('.edu') or re.search(r'\.(?:edu|ac)\.[a-z]{2}$',host):
         return 0
     if (host.endswith('.gov') or any(host==d or host.endswith('.'+d) for d in
         ('w3schools.com','docs.python.org','developer.mozilla.org','cppreference.com','microsoft.com','developers.google.com','codecademy.com'))):
@@ -195,7 +195,7 @@ def import_rows(path, rows):
     with closing(sqlite3.connect(path,timeout=5)) as con, con:
         con.execute('BEGIN IMMEDIATE')
         con.execute('CREATE TABLE IF NOT EXISTS results(id INTEGER PRIMARY KEY,url TEXT UNIQUE NOT NULL,title TEXT NOT NULL,snippet TEXT NOT NULL,day TEXT NOT NULL,tier INTEGER NOT NULL)')
-        con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS result_fts USING fts5(title,snippet,content='results',content_rowid='id')")
+        con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS result_fts USING fts5(title,snippet,content='results',content_rowid='id',tokenize='porter unicode61')")
         con.execute("CREATE TRIGGER IF NOT EXISTS result_insert AFTER INSERT ON results BEGIN INSERT INTO result_fts(rowid,title,snippet) VALUES(new.id,new.title,new.snippet); END")
         con.execute("CREATE TRIGGER IF NOT EXISTS result_update AFTER UPDATE ON results BEGIN INSERT INTO result_fts(result_fts,rowid,title,snippet) VALUES('delete',old.id,old.title,old.snippet); INSERT INTO result_fts(rowid,title,snippet) VALUES(new.id,new.title,new.snippet); END")
         count=con.execute('SELECT count(*) FROM results').fetchone()[0]
@@ -218,7 +218,7 @@ def search(query, path=INDEX, limit=3):
     if not words:return []
     if not path.is_file() or path.is_symlink():
         raise RuntimeError('No local Google-result index has been imported yet')
-    match=' AND '.join('"'+term+'"' for term in words)
+    match=(' OR ' if special else ' AND ').join('"'+term+'"' for term in words)
     try:
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=3)) as con:
             rows=con.execute("SELECT r.url,r.title,r.snippet,r.day FROM result_fts JOIN results r ON r.id=result_fts.rowid WHERE result_fts MATCH ? AND (? IS NULL OR instr(lower(r.title || ' ' || r.snippet),?)>0) ORDER BY r.tier,bm25(result_fts),r.day DESC,r.url LIMIT ?",(match,special,special,limit)).fetchall()

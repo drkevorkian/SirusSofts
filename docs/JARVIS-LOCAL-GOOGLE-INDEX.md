@@ -42,9 +42,9 @@ SearXNG path remains off if Google blocks it.
 python3 -B /opt/sirus-ai-dual/gentoo/local_google_index.py --query 'how to program C++' --limit 25
 ```
 
-Literal relevant terms, common stopword handling and C++/C# disambiguation
-avoid interpreting untrusted FTS syntax. Results rank relevant .edu and
-academic .ac domains ahead of relevant curated sources (including
+Literal stemmed relevant terms, common stopword handling and C++/C# disambiguation
+avoid interpreting untrusted FTS syntax. Results rank relevant .edu, international .edu country-code domains and
+academic .ac country-code domains ahead of relevant curated sources (including
 Microsoft, Google Developers, Codecademy and W3Schools); other public
 commercial results are still retained and searchable. Domain category is
 not proof of accuracy. Rank is followed by BM25 relevance within the tier,
