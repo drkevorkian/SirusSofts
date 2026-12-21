@@ -28,12 +28,36 @@ class Compare(unittest.TestCase):
         self.add("MY25 Defender HD10 Service Manual",{1:"identical first page"},approved=False)
         q="If Defender HD10 manuals for model year 22, 23, 24, 25 and 26 are nearly identical, how many?"
         detail=c.answer(q,[{"role":"user","content":q}],self.path)
-        self.assertIn("2 explicitly scoped manuals",detail)
-        self.assertIn("1 manual pairs share exact",detail)
-        self.assertIn("2024, 2025, 2026",detail)
-        self.assertIn("1 additional",detail)
+        self.assertIn("2 explicitly engine-scoped manuals",detail)
+        self.assertIn("3 manual pairs share exact",detail)
+        self.assertIn("2025, 2026",detail)
+        self.assertIn("1 standard-family service manuals",detail)
         self.assertNotIn("Ski-Doo",detail);self.assertNotIn("HD8",detail)
         self.assertIn("partial extraction",detail)
+    def test_native_style_generic_series_names_are_candidates_not_engine_proof(self):
+        labels=[
+            "SSV 2022 DEFENDER AND TRAXTER SERIES (including MAX models) - Shop Manual_SM91Y022_en.pdf",
+            "SSV 2023 DEFENDER_TRAXTER (Including MAX models) - Service Manual_SM91Y023_en_rev1.pdf",
+            "SSV 2024 Defender_Traxter Series (including MAX models) - Service Manual_SM91Y024.pdf",
+            "SSV 2025 Defender_Traxter Series (including MAX models) - Service Manual_SM91Y025.pdf",
+            "SSV 2026 Defender Traxter Series - Shop Manual.pdf"]
+        for label in labels:self.add(label,{1:"shared first page",2:"shared second page"})
+        for label in ("SSV 2026 Defender Traxter PRO Series - Shop Manual.pdf",
+                      "SSV 2026 DEFENDER - Wiring Diagram.pdf",
+                      "MY26_SSV_Defender_Traxter(UPNEXT) Service Manual.pdf",
+                      "SSV 2023 Defender_Traxter HD7 - Shop Manual.pdf",
+                      "SSV 2026 Defender Traxter 6X6 Series - Shop Manual.pdf"):
+            self.add(label,{1:"shared first page"})
+        q="How many Defender HD10 manuals for model year 22, 23, 24, 25 and 26 are nearly identical?"
+        result=c.answer(q,[],self.path)
+        self.assertIn("0 explicitly engine-scoped manuals, 5 standard-family service manuals with engine applicability unverified",result)
+        self.assertIn("10 manual pairs share exact",result)
+        self.assertIn("10 fully extracted manual pairs",result)
+        self.assertNotIn("Wiring Diagram.pdf",result)
+        self.assertNotIn("PRO Series",result)
+        self.assertNotIn("UPNEXT",result)
+        self.assertNotIn("HD7",result)
+
     def test_near_full_and_zero_vs_missing(self):
         text=" ".join("token"+str(i) for i in range(400))
         self.add("2022 Defender HD10 manual",{1:text})

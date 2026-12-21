@@ -18,7 +18,7 @@ MAX_DOCS = 24
 MAX_PAGES = 20000
 MAX_BYTES = 64 * 1024 * 1024
 MAX_PAIRS = 60000
-MAX_SECONDS = 12
+MAX_SECONDS = 25
 PLATFORM = re.compile(r"\b(?:defender|traxter|commander|maverick)\b", re.I)
 ENGINE = re.compile(r"\bhd[\s_-]*(\d{1,2})\b", re.I)
 COMPARE = re.compile(r"\b(?:identical|duplicate[sd]?|same|similar|copied|copy|overlap)\b", re.I)
@@ -103,6 +103,12 @@ def load_pages(db,digest,limit):
     return pages,size
 
 
+def standard_family_manual(name):
+    title=str(name).replace("_"," ").replace("-"," ")
+    return (bool(re.search(r"\b(?:shop|service)\s+manual\b",title,re.I))
+            and not re.search(r"\b(?:pro|6\s*x\s*6|upnext|wiring|hd\s*\d{1,2}|supplement|suppl)\b",title,re.I))
+
+
 def compare(source,scope):
     platform,engine,requested=scope
     if not platform:
@@ -113,7 +119,7 @@ def compare(source,scope):
     deadline=time.monotonic()+MAX_SECONDS
     def check(): 
         if time.monotonic()>deadline:raise TimeoutError("Comparison time limit")
-    results=[];uncertain=[];total_bytes=0;total_pages=0
+    results=[];uncertain=[];family=[];total_bytes=0;total_pages=0
     try:
         with closing(sqlite3.connect(Path(source).absolute().as_uri()+"?mode=ro",uri=True,timeout=2)) as db:
             db.execute("PRAGMA query_only=ON")
@@ -128,8 +134,14 @@ def compare(source,scope):
                 if requested and not requested & title_years:continue
                 named={"hd"+m for m in ENGINE.findall(name.replace("_"," ").replace("-"," "))}
                 if engine and engine not in named:
-                    if not named:uncertain.append(name)
-                    continue
+                    if named:continue
+                    if platform=="defender" and engine=="hd10" and requested and standard_family_manual(name):
+                        # These real series service manuals may cover HD10,
+                        # but a family title is never proof of engine fitment.
+                        family.append(name)
+                    else:
+                        uncertain.append(name)
+                        continue
                 if len(results)>=MAX_DOCS:raise ValueError("More than 24 scoped documents; narrow the years or manual type")
                 pages,size=load_pages(db,digest,MAX_BYTES-total_bytes);total_bytes+=size;total_pages+=len(pages)
                 if total_pages>MAX_PAGES:raise ValueError("Comparison page limit")
@@ -138,11 +150,14 @@ def compare(source,scope):
         return f"Approved {label} page comparison did not finish within its safe local bounds. No conclusion about identical or different pages was made."
     covered=set().union(*(r[1] for r in results))
     missing=sorted(requested-covered)
-    output=[f"Approved {label} comparison: {len(results)} explicitly scoped manuals, {total_pages:,} extracted text pages."]
-    if missing:output.append("No explicitly matching approved title for "+", ".join(map(str,missing))+".")
+    output=[f"Approved {label} comparison: {len(results)-len(family)} explicitly engine-scoped manuals, {len(family)} standard-family service manuals with engine applicability unverified, {total_pages:,} extracted text pages."]
+    if family:
+        output.append("Family candidates are compared for actual text similarity, not claimed as HD10-only or interchangeable:")
+        output.extend("- "+name[:170] for name in family)
+    if missing:output.append("No matching approved engine or standard-family title for "+", ".join(map(str,missing))+".")
     if uncertain:output.append(f"{len(uncertain)} additional {platform.title()}/Traxter titles do not state the requested engine; excluded rather than assuming fitment.")
     if len(results)<2:
-        output.append("Fewer than two qualified manuals are available for comparison. This is not evidence that zero pages match.")
+        output.append("Fewer than two scoped manuals are available for comparison. This is not evidence that zero pages match.")
         return "\n".join(output)
     comparisons=0;exact_pairs=0;near_pairs=0;matched_docs=set();records=[];incomplete=0
     try:
@@ -176,7 +191,7 @@ def compare(source,scope):
     for overlap,exact,n,denom,a,b,complete in sorted(records,key=lambda v:(-v[0],v[4],v[5]))[:12]:
         output.append(f"- {a[:170]} vs {b[:170]}: {exact} exact, {n} additional near-matching same-number pages / {denom} extracted pages"+("" if complete else " (partial extraction)"))
     if len(records)>12:output.append(f"{len(records)-12} more pair comparisons included in totals.")
-    output.append("Text-only comparison: normalized exact page text can match across page numbers; near matches require at least 90% five-token-shingle similarity on the same page number. Diagrams/images, official interchangeability and identical original file aliases are not established by these results.")
+    output.append("Text-only comparison (including any explicitly labeled family candidates): normalized exact page text can match across page numbers; near matches require at least 90% five-token-shingle similarity on the same page number. Diagrams/images, official interchangeability and identical original file aliases are not established by these results.")
     return "\n".join(output)
 
 
