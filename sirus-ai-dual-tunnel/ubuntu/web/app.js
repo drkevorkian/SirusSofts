@@ -61,6 +61,36 @@ function drawManualSources(article,raw){
  }
  article.append(section);return prose;
 }
+// Treat model output as text. Convert only explicit, validated HTTP(S)
+// URLs into anchors, preserving math, code, and existing source controls.
+function linkifyAnswer(root){
+ const doc=root.ownerDocument;
+ if(!doc||typeof doc.createTreeWalker!=='function')return;
+ const walker=doc.createTreeWalker(root,4); // SHOW_TEXT
+ const nodes=[];
+ while(walker.nextNode())nodes.push(walker.currentNode);
+ for(const node of nodes){
+  if(!node.parentElement||node.parentElement.closest('a,code,pre,math,.math-inline,.math-display,svg'))continue;
+  const text=node.nodeValue||'';
+  const matches=[...text.matchAll(/https?:\/\/[^\s<>"'\u0000-\u001f]+/g)];
+  if(!matches.length)continue;
+  const frag=doc.createDocumentFragment();let offset=0,changed=false;
+  for(const match of matches){
+   let value=match[0];
+   // Keep trailing sentence punctuation and unmatched parens as plain text.
+   while(/[.,;!?\]\}]$/.test(value))value=value.slice(0,-1);
+   while(value.endsWith(')')&&(value.match(/\)/g)||[]).length>(value.match(/\(/g)||[]).length)value=value.slice(0,-1);
+   let parsed;
+   try{parsed=new URL(value);}catch(_){continue;}
+   if(!['http:','https:'].includes(parsed.protocol)||!parsed.hostname||parsed.username||parsed.password)continue;
+   frag.appendChild(doc.createTextNode(text.slice(offset,match.index)));
+   const a=doc.createElement('a');
+   a.href=parsed.href;a.textContent=value;a.target='_blank';a.rel='noopener noreferrer nofollow';
+   frag.appendChild(a);offset=match.index+value.length;changed=true;
+  }
+  if(changed){frag.appendChild(doc.createTextNode(text.slice(offset)));node.replaceWith(frag);}
+ }
+}
 function draw(){
  const root=$('messages');root.replaceChildren();
  if(!s.msgs.length){let w=el('div','');w.className='welcome';w.append(el('h2','SirusSofts AI'),
@@ -73,6 +103,7 @@ function draw(){
  if(m.role==='assistant' && typeof window.SirusMath?.renderMathText==='function')
    window.SirusMath.renderMathText(body,displayed);
  else body.textContent=displayed;
+ if(m.role==='assistant')linkifyAnswer(body);
  b.insertBefore(body,b.firstChild);b.insertBefore(h,b.firstChild);root.append(b);}
  root.scrollTop=root.scrollHeight;
 }
