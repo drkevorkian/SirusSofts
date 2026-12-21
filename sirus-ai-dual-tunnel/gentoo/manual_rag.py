@@ -1105,6 +1105,7 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
     if not words:
         return []
     with closing(connect_source(source)) as original, closing(connect_index(index)) as dst:
+        years = sorted(requested_model_years(query))
         approved = original.execute("""
             SELECT sha256,filename FROM documents
             WHERE status='approved' AND reviewed=1 AND excerpts>0""").fetchall()
@@ -1114,7 +1115,7 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
             return []  # A requested platform or manual type had no approved match.
         scope_ids = [r[1] for r in scoped or ()]
         excludes_wiring = _negated_document_mention(query.lower(), WIRING_PATTERN)
-        if (requested_model_years(query)
+        if (years
                 or re.search(r"\bhd[\s_-]*\d+\b", query.lower())
                 or _summit_requested(query)
                 or re.search(r"\bski[\s_-]*doo\b", query,re.I)
@@ -1138,10 +1139,8 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
         # evidence before approval, title and page text are checked.
         dst.execute("ATTACH DATABASE ? AS approved_source",
                     (source.as_uri() + "?mode=ro",))
-        dst.create_function("in_requested_manual_scope", 1, doc_ids.__contains__,
-                            deterministic=True)
         valid = {}
-        for stage, expression in enumerate(passes):
+        def collect(stage, expression, cap):
             candidates = dst.execute("""
                 SELECT f.rowid,f.filename,f.body,p.sha256,p.page,p.part,
                        d.filename AS approved_filename,
@@ -1154,8 +1153,8 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
                   AND d.status='approved' AND d.reviewed=1 AND d.excerpts>0
                   AND substr(d.filename,1,180)=f.filename COLLATE BINARY
                   AND e.text=f.body COLLATE BINARY
-                ORDER BY score LIMIT 400
-                """, (expression,)).fetchall()
+                ORDER BY score, f.rowid LIMIT ?
+                """, (expression, cap)).fetchall()
             for row in candidates:
                 if _rave_requested(query) and not _rave_evidence(row["body"]):
                     continue  # Ignore pages that only mention the model/850.
@@ -1172,15 +1171,40 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
                              not re.search(r"\bsummit\b",str(row["filename"]),re.I))
                             or (bool(re.search(r"\b850\b",query,re.I))
                                 and not bool(re.search(r"\b850\b",str(row["filename"]),re.I))))))
-            # A strong match within the explicit shop manual is preferable
-            # to broad hits in another manual.
-            if scoped and stage <= 2 and sum(
+        def collect_scope(allowed, cap, stop_when):
+            dst.create_function("in_requested_manual_scope", 1, allowed.__contains__,
+                                deterministic=True)
+            for stage, expression in enumerate(passes):
+                collect(stage, expression, cap)
+                if stop_when(stage):
+                    break
+
+        def strong_shop_matches(stage):
+            # Preserve the early stop for ordinary manual lookups.
+            return scoped and stage <= 2 and sum(
                 1 for _, ref in valid.values()
                 if ("shop manual" in str(ref["filename"]).lower()
                     and ref["page"] > 20
                     and not _CONTENTS_PAGE.search(ref["text"]))
-            ) >= 4:
-                break
+            ) >= 4
+
+        collect_scope(doc_ids, 400, strong_shop_matches)
+        if len(years) > 1 and not _broad_wiring_lookup(query):
+            # Ranking a combined shortlist gives no guarantee that any
+            # evidence from the lower-ranked years reaches the comparison.
+            # Search absent years within the same approved and scoped set.
+            # A single genuinely shared manual may cover multiple years.
+            def covered():
+                return set().union(*(ref["title_years"] for _, ref in valid.values()
+                                     if not _CONTENTS_PAGE.search(ref["text"])))
+            title_years = {r["sha256"]: model_years(r["filename"]) for r in approved
+                           if r["sha256"] in doc_ids}
+            for year in years[:max(0, min(limit, 5))]:
+                if year in covered():
+                    continue
+                allowed = {sha for sha, scope in title_years.items() if year in scope}
+                if allowed:
+                    collect_scope(allowed, 50, lambda stage: year in covered())
         # A scoped contents page is navigation, not procedure evidence.
         # Prefer matching body excerpts even when they hit a later FTS pass.
         ranked = sorted(valid.values(), key=lambda item: (
@@ -1188,8 +1212,11 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
             item[0], item[1]["filename"], item[1]["page"],
         ))
         results, per_document, seen_page = [], {}, set()
-        if len(requested_model_years(query)) > 1:
-            for year in sorted(requested_model_years(query)):
+        if len(years) > 1:
+            selected_years = set()
+            for year in years:
+                if year in selected_years:
+                    continue
                 if len(results) >= limit:
                     break
                 for _, part in ranked:
@@ -1198,6 +1225,7 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
                     sha = part["sha256"]
                     if (sha,part["page"]) not in seen_page:
                         results.append(part)
+                        selected_years.update(part["title_years"])
                         seen_page.add((sha,part["page"]))
                         per_document[sha] = per_document.get(sha,0)+1
                     break
@@ -1326,6 +1354,10 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, m
                     "viewer; ask for vehicle platform if multiple manuals match. "
                     "Do not refuse simply because the query is brief.\n")
     requested = requested_model_years(question) if locator is None else set()
+    if len(requested) > 1 and not _broad_wiring_lookup(question):
+        context += ("For each requested model year, cite its own excerpt or a manual "
+                    "explicitly covering both. Do not infer changed or identical "
+                    "instructions from missing evidence.\n")
     coverage = set().union(*(r.get("title_years", model_years(str(r["filename"]))) for r in refs))
     missing = sorted(requested-coverage)
     if missing:

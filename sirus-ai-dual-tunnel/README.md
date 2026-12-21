@@ -378,3 +378,10 @@ opens overlap, the last selection wins, even when the earlier reply arrives
 later. Wait for an ongoing attachment batch before switching chats; it always
 uploads to the conversation where it began. The site does not submit a message
 while its destination conversation is still loading.
+
+For explicit model-year comparisons, the manual retriever also checks requested
+years missing from the shared ranked results. It searches only the already
+eligible approved manuals for each missing year and still verifies excerpt and
+page identity before use. A document titled for both years can cover both
+without a duplicate citation. Missing or budget-omitted year evidence is
+reported rather than substituted from another year.

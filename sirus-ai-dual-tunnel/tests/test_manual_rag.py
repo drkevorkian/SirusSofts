@@ -1595,6 +1595,30 @@ class ManualRagTests(unittest.TestCase):
         self.assertFalse(any("hyfax" in expr for expr in
                              rag._fts_passes("plastic on the railing", False)))
 
+    def test_model_year_comparison_retrieves_less_ranked_year(self):
+        dominant, other = "a"*64, "b"*64
+        name = "2026 Ski-Doo Summit 850 Shop Manual.pdf"
+        repeated = "Hinge alignment inspection. Hinge alignment inspection. Hinge alignment inspection."
+        self.add(dominant, name, "approved", 1, repeated, page=21)
+        self.add(other, name.replace("2026", "2027"), "approved", 1,
+                 "Inspect the hinge with the alignment template.", page=37)
+        with closing(ingest.connect(self.disk)) as db:
+            db.executemany("INSERT INTO excerpts VALUES (?, ?, 1, ?)",
+                           [(dominant, page, repeated) for page in range(22, 432)])
+            db.execute("UPDATE documents SET excerpts=411,pages=431 WHERE sha256=?", (dominant,))
+        rag.sync(self.source, self.index)
+        q = "Compare MY26 and MY27 Ski-Doo Summit 850 shop manual hinge alignment inspection."
+        refs = rag.retrieve(q, self.source, self.index, limit=2)
+        self.assertEqual([r["sha256"] for r in refs], [dominant, other])
+        msgs = rag.augment([{"role":"user","content":q}], q, self.source, self.index)
+        prompt = msgs[0]["content"]
+        self.assertIn("alignment template", prompt)
+        self.assertNotIn("No APPROVED matching excerpts were retrieved for MY27", prompt)
+        self.assertIn("cite its own excerpt", prompt)
+        valid = "For MY27 use the alignment template [M2], PDF page 37."
+        self.assertEqual(rag.guard_manual_answer(valid, msgs), valid)
+        self.assertIn("withheld", rag.guard_manual_answer(valid.replace("page 37","page 38"), msgs))
+
     def test_exact_cited_page_preserves_identity_and_all_matching_parts(self):
         sha = "1" * 64
         name = "Fixture Cabinet Service Manual.pdf"
