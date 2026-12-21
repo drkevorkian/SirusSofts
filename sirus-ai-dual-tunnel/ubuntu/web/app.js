@@ -1,6 +1,6 @@
 'use strict';
 const API='/ai/api', $=id=>document.getElementById(id);
-const s={role:'guest',username:null,csrf:'',models:{},chatModel:null,categories:[],id:null,convs:[],msgs:[],guest:[],busy:false,job:null,attachments:[],uploading:false,renameTarget:null,deletedView:false,deleted:[],researchSelected:null,researchLast:null,researchOffset:0,researchDraft:null};
+const s={coordinatorOS:null,workerOS:{},role:'guest',username:null,csrf:'',models:{},chatModel:null,categories:[],id:null,convs:[],msgs:[],guest:[],busy:false,job:null,attachments:[],uploading:false,renameTarget:null,deletedView:false,deleted:[],researchSelected:null,researchLast:null,researchOffset:0,researchDraft:null};
 const el=(tag,t)=>{const n=document.createElement(tag);n.textContent=String(t);return n;};
 async function api(path,method='GET',body=null){
  const opt={method,credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}};
@@ -64,7 +64,7 @@ function drawManualSources(article,raw){
 function draw(){
  const root=$('messages');root.replaceChildren();
  if(!s.msgs.length){let w=el('div','');w.className='welcome';w.append(el('h2','SirusSofts AI'),
-  el('p','Local Gentoo inference. Sign in for saved conversations, recall and your 2 GiB memory library.'));
+  el('p','Private local inference. Sign in for saved conversations, recall and your 2 GiB memory library.'));
   root.append(w);return;}
  for(const m of s.msgs){const b=el('article','');b.className='message '+m.role;
  const h=el('div',m.role==='user'?'You':'SirusSofts AI');h.className='meta';
@@ -268,6 +268,17 @@ async function loadState(){
  }
  s.role=data.role;s.csrf=data.csrf;s.username=username;
  s.categories=data.categories||[];s.models=data.models||{};
+ s.coordinatorOS=validOS(data.coordinator_os);
+ s.workerOS={};
+ if(data.worker_os&&typeof data.worker_os==='object'){
+  for(const [key,value] of Object.entries(data.worker_os)){
+   if(isWorker(key))s.workerOS[key]=validOS(value);
+  }
+ }
+ const brand=$('runtimeBrand');
+ if(brand)brand.textContent=s.coordinatorOS?'COORDINATOR // '+s.coordinatorOS:'LOCAL AI // COORDINATOR';
+ document.title='SirusSofts AI'+(s.coordinatorOS?' · '+s.coordinatorOS+' coordinator':'');
+
  const roleText=s.role==='admin'?'Administrator':s.role==='user'?'Registered user':'Guest · limited chat';
  $('roleLabel').textContent=roleText+
   (s.role!=='guest'&&typeof data.username==='string'&&data.username?' · '+data.username:'');
@@ -617,12 +628,23 @@ function finishWatching(job){
  forgetActiveJob(job);s.busy=false;s.job=null;inventory();renderAttachments();
  return true;
 }
+function validOS(value){
+ return typeof value==='string'&&/^[A-Za-z0-9 ._()+-]{1,48}$/.test(value)&&value.trim()?value.trim():null;
+}
+function isWorker(value){
+ return typeof value==='string'&&['windows','mac','cpu','amd','amd2','nvidia'].includes(value);
+}
+function workerStatusLabel(worker){
+ if(!isWorker(worker))return null;
+ const os=validOS(s.workerOS?.[worker]);
+ const identity=worker.toUpperCase()+' worker';
+ return os?identity+' ('+os+')':identity+' (OS unverified)';
+}
 function inferenceProgress(info){
- if(info?.state==='queued')return 'Queued for inference…';
+ if(info?.state==='queued')return 'Queued at the inference coordinator…';
  if(info?.state!=='running')return 'Waiting for an inference update…';
- const worker=new Map([['windows','Windows'],['mac','Mac'],['amd','the AMD worker'],
-  ['nvidia','the NVIDIA worker'],['cpu','the CPU worker'],['gentoo','Gentoo']]).get(info.worker);
- return worker?'Generating on '+worker+'…':'Generating on a local worker…';
+ const worker=workerStatusLabel(info.worker);
+ return worker?'Generating on '+worker+'…':'Inference running; worker not reported…';
 }
 async function watchJob(job,conversation){
  while(s.busy&&s.job===job){
@@ -640,7 +662,7 @@ async function watchJob(job,conversation){
      s.msgs=saved.messages||[];
     }
     if(!finishWatching(job))return;
-    draw();status('Completed on '+(info.worker||'local worker'));
+    draw();status(workerStatusLabel(info.worker)?'Completed on '+workerStatusLabel(info.worker):'Completed; worker not reported');
     if(s.role!=='guest')void refreshConversations().catch(()=>{});
     try{await loadState();}catch(_){}
     return;
@@ -697,7 +719,7 @@ async function send(event){
  const body={message:text,profile:$('profile').value,
   model_id:model,target,use_manuals:s.role==='admin'&&$('useManuals').checked};
  if(s.role==='guest')body.history=s.guest;else body.conversation_id=s.id;
- s.busy=true;inventory();status('Sending to a local model…');
+ s.busy=true;inventory();status(s.coordinatorOS?'Sending to '+s.coordinatorOS+' coordinator…':'Sending to the inference coordinator…');
  let result;
  try{
   result=await api('/jobs','POST',body);

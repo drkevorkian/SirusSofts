@@ -3,18 +3,18 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>SirusSofts AI · Gentoo</title>
+  <title>SirusSofts AI</title>
   <link rel="stylesheet" href="./assets/styles.css">
   <link rel="stylesheet" href="./assets/math.css">
   <script defer src="./assets/temml.min.js"></script>
   <script defer src="./assets/render_math.js"></script>
   <script defer src="./assets/manual_sources.js"></script>
-  <script defer src="./assets/app.js"></script>
+  <script defer src="./assets/app.js?v=runtime-status-1"></script>
 </head>
 <body>
 <div class="shell">
   <aside class="sidebar">
-    <a class="brand" href="/"><span class="mark">S</span><span><b>SirusSofts</b><small>LOCAL AI // GENTOO</small></span></a>
+    <a class="brand" href="/"><span class="mark">S</span><span><b>SirusSofts</b><small id="runtimeBrand">LOCAL AI // COORDINATOR</small></span></a>
     <button id="newChat" class="new" type="button">+ New conversation</button>
     <div class="side-heading" id="conversationsHeading">Conversations</div>
     <nav id="conversations" aria-label="Saved conversations"></nav>
@@ -29,14 +29,14 @@
       <span id="quotaLabel"></span><br>
       <a id="accountLink" href="/admin/login">Sign in</a>
       <a id="adminLink" href="/admin/ai" hidden>AI Admin</a>
-      <a id="gentooLink" href="/Gentoo/" hidden>Gentoo Dashboard</a>
+      <a id="gentooLink" href="/Gentoo/" hidden>Compute Dashboard</a>
     </div>
   </aside>
   <main class="main">
     <header class="topbar">
       <div class="titleline"><span class="glow"></span><div><h1>SirusSofts AI</h1><p>Local inference · private account data</p></div></div>
       <button id="researchQuick" class="research-shortcut" type="button" hidden
-        title="Open manual inference loops for websites and existing Gentoo PDFs">Research loops</button>
+        title="Open approved research loops for websites and existing PDFs">Research loops</button>
       <button id="mobileConversations" class="mobile-chat-list-button" type="button"
         aria-expanded="false" aria-controls="conversations">Chats</button>
       <div class="links"><a href="/">Home</a><a href="/projects">Projects</a></div>
@@ -79,7 +79,7 @@
     </section>
     <section id="researchPanel" class="workspace-panel research-panel" hidden>
       <h2>Manual research and inference loops</h2>
-      <p>Run 1–100 passes using a local Gentoo LLM. Select one public HTTPS page or paste
+      <p>Run 1–100 passes through the local inference coordinator. Select one public HTTPS page or paste
         readable source text. Every pass is checkpointed; jobs continue when the browser closes.
         Draft notes are <strong>unreviewed</strong> and are not added to approved knowledge
         or used to train model weights automatically.</p>
@@ -90,7 +90,7 @@
         <select id="researchSourceType">
           <option value="url">Public HTTPS website</option>
           <option value="text">Pasted text</option>
-          <option value="pdf">Existing Gentoo PDF (extracted)</option>
+          <option value="pdf">Existing approved PDF (extracted)</option>
         </select>
         <div id="researchUrlFields">
           <label for="researchUrl">Website URL</label>
@@ -107,7 +107,7 @@
             <input id="researchPdfSearch" type="search" maxlength="60" placeholder="HD11">
             <button id="researchPdfFind" type="button">Find PDFs</button>
           </div>
-          <label for="researchPdfSelect">Existing extracted Gentoo PDFs</label>
+          <label for="researchPdfSelect">Existing extracted PDFs</label>
           <select id="researchPdfSelect" disabled></select>
           <small id="researchPdfHint">Search by a single keyword to locate a manual.
             Ready (unreviewed) and approved PDFs can both be analyzed as drafts.
@@ -187,7 +187,7 @@
         <button id="send" type="submit" disabled>Send →</button>
       </div>
     </form>
-    <footer>AI inference runs on local Gentoo workers. Stored content is recalled by relevant excerpt, not sent to outside model providers.</footer>
+    <footer>Inference runs on the selected local or enrolled remote worker. Stored content is recalled by relevant excerpt, not sent to outside model providers.</footer>
   </main>
 </div>
   <dialog id="newChatDialog" class="rename-dialog" aria-labelledby="newChatHeading">

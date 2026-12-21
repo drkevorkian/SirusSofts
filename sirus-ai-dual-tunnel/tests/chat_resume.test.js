@@ -45,7 +45,7 @@ function http(status){return Object.assign(Error('fixture transport'),{status});
 (async()=>{
  const prepare=async()=>{
   const b=await browser();
-  b.eval(`s.id='${conv}';s.models={windows:['local-model']}`);
+  b.eval(`s.id='${conv}';s.models={windows:['local-model']};s.workerOS={windows:'Windows 11',mac:null,cpu:'Gentoo Linux'}`);
   b.element('model').value='local-model';
   b.element('prompt').value='  A legitimate question.  ';
   return b;
@@ -72,11 +72,13 @@ function http(status){return Object.assign(Error('fixture transport'),{status});
   assert(!b.eval('s.busy'));assert(!b.storage.has(key));
  }
  for(const [progress,wanted] of [
-  [{state:'queued',worker:'mac'},'Queued for inference…'],
-  [{state:'running',worker:'windows'},'Generating on Windows…'],
-  [{state:'running',worker:'mac'},'Generating on Mac…'],
-  [{state:'running'},'Generating on a local worker…'],
-  [{state:'running',worker:'unexpected worker'},'Generating on a local worker…'],
+  [{state:'queued',worker:'mac'},'Queued at the inference coordinator…'],
+  [{state:'running',worker:'windows'},'Generating on WINDOWS worker (Windows 11)…'],
+  [{state:'running',worker:'mac'},'Generating on MAC worker (OS unverified)…'],
+  [{state:'running'},'Inference running; worker not reported…'],
+  [{state:'running',worker:'unexpected worker'},'Inference running; worker not reported…'],
+  [{state:'running',worker:'ubuntu'},'Inference running; worker not reported…'],
+  [{state:'running',worker:'cpu'},'Generating on CPU worker (Gentoo Linux)…'],
   [{state:'starting'},'Waiting for an inference update…'],
  ]){
   const b=await prepare();let next;
@@ -91,7 +93,7 @@ function http(status){return Object.assign(Error('fixture transport'),{status});
   await until(()=>polls>1);
   assert.equal(b.element('progress').textContent,wanted);
   next({state:'completed',worker:'windows'});await watching;
-  assert.equal(b.element('progress').textContent,'Completed on windows');
+  assert.equal(b.element('progress').textContent,'Completed on WINDOWS worker (Windows 11)');
  }
  const sidebar=await prepare(),deferred=[];
  sidebar.eval('refreshConversations=realSidebar');
@@ -103,7 +105,7 @@ function http(status){return Object.assign(Error('fixture transport'),{status});
   throw Error('unexpected fixture route '+p);
  });
  const submission=sidebar.eval('send({preventDefault(){}})');
- await until(()=>sidebar.element('progress').textContent==='Completed on windows');
+ await until(()=>sidebar.element('progress').textContent==='Completed on WINDOWS worker (Windows 11)');
  await submission;
  assert.equal(sidebar.eval('s.msgs[0].content'),'Verified answer.');
  assert.equal(deferred.length,2);
@@ -133,7 +135,7 @@ function http(status){return Object.assign(Error('fixture transport'),{status});
  const initial=await browser();let resolve;
  const pending=new Promise(r=>{resolve=r;});
  const calls=[];
- initial.eval(`s.id='${conv}';s.models={windows:['local-model']}`);
+ initial.eval(`s.id='${conv}';s.models={windows:['local-model']};s.workerOS={windows:'Windows 11',mac:null,cpu:'Gentoo Linux'}`);
  initial.element('model').value='local-model';
  initial.element('prompt').value='A legitimate question.';
  initial.route(async(p,m='GET',body)=>{
@@ -178,7 +180,7 @@ function http(status){return Object.assign(Error('fixture transport'),{status});
  oldConversation({messages:[{role:'assistant',content:'Outdated prefetch.'}]});
  await tick();
  assert.equal(restored.eval('s.msgs[0].content'),'Recovered answer.');
- assert.equal(restored.element('progress').textContent,'Completed on mac');
+ assert.equal(restored.element('progress').textContent,'Completed on MAC worker (OS unverified)');
  assert.equal(polls,3);
  assert(resumed.every(([,method])=>method==='GET'));
  assert(!restored.storage.has(key));

@@ -14,6 +14,7 @@ import http.server
 import json
 import math
 import os
+import platform
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
@@ -93,6 +94,31 @@ STALE_JOB_LIMIT = 30
 VALID_ID = re.compile(r'^[a-f0-9]{32}$')
 MODEL_ID = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_.:+/-]{0,127}$')
 DEFAULT_MODEL = 'sirussofts-coder'
+
+def detected_os():
+    """Report the runtime's actual operating-system name, not a deployment label."""
+    try:
+        system = platform.system()
+        if system == 'Linux':
+            try:
+                name = platform.freedesktop_os_release().get('NAME', '')
+            except (AttributeError, OSError, ValueError):
+                name = ''
+        else:
+            name = system
+        name = name.strip() or system
+        if re.fullmatch(r'[A-Za-z0-9 ._()+-]{1,48}',name):
+            return name
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def observed_worker_os(workers, coordinator_os):
+    # These are physically local model listeners on the same operating system.
+    # The names of enrolled remote endpoints are not OS attestations.
+    return {n:coordinator_os if n in LOCAL_WORKERS else None for n in workers}
+
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, fp, code, msg, headers, newurl):
@@ -1316,11 +1342,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ready = any(models[worker] for worker in allowed_workers) and delivery['ready']
             # Keep the inventory/liveness HTTP contract for existing CMS clients.
             status = 'ok' if self.path == '/healthz' or ready else 'degraded'
+            coordinator_os=detected_os()
             self.respond(200, {'status':status, 'channel':'input', 'workers':healthy,
                 'models':models, 'local_only':True,
-                'inference_host': ('Private Windows and Mac via Gentoo loopback'
-                    if 'windows' in workers else 'Private Mac via Gentoo loopback'
-                    if mac_only else 'Gentoo localhost llama.cpp'),
+                'coordinator_os':coordinator_os,
+                'worker_os':observed_worker_os(workers,coordinator_os),
+                'inference_host': ('Private enrolled workers via coordinator loopback'
+                    if mac_only else 'Private local model listeners'),
                 'gpu_task_target_percent':self.server.engine.gpu_percent,
                 'ready':ready, 'output_dispatcher':delivery,
                 'chat_only':getattr(self.server.engine, 'chat_only', False)})
