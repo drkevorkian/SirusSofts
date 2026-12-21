@@ -1,6 +1,6 @@
 'use strict';
 const API='/ai/api', $=id=>document.getElementById(id);
-const s={role:'guest',username:null,csrf:'',models:{},categories:[],id:null,convs:[],msgs:[],guest:[],busy:false,job:null,attachments:[],uploading:false,renameTarget:null,deletedView:false,deleted:[],researchSelected:null,researchLast:null,researchOffset:0,researchDraft:null};
+const s={role:'guest',username:null,csrf:'',models:{},chatModel:null,categories:[],id:null,convs:[],msgs:[],guest:[],busy:false,job:null,attachments:[],uploading:false,renameTarget:null,deletedView:false,deleted:[],researchSelected:null,researchLast:null,researchOffset:0,researchDraft:null};
 const el=(tag,t)=>{const n=document.createElement(tag);n.textContent=String(t);return n;};
 async function api(path,method='GET',body=null){
  const opt={method,credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}};
@@ -187,16 +187,33 @@ function showNewChatDialog(){
  $('newChatDialog').showModal();
  $('newChatTitle').focus();
 }
-function inventory(){
+function localModelIds(target='auto'){
  const all=new Set();
- for(const ids of Object.values(s.models))if(Array.isArray(ids))
-  for(const id of ids)if(typeof id==='string')all.add(id);
- const select=$('model');select.replaceChildren();
- for(const id of [...all].sort())select.add(new Option(id+' · local',id));
- if(!all.size)select.add(new Option('No local models',''));
- if(all.has('sirussofts-coder'))select.value='sirussofts-coder';
- select.disabled=!all.size||s.role==='guest';
- $('send').disabled=!all.size||s.busy||s.uploading;
+ const groups=target==='auto'?Object.values(s.models):[s.models[target]];
+ for(const ids of groups)if(Array.isArray(ids))
+  for(const id of ids)if(typeof id==='string'&&id)all.add(id);
+ return all;
+}
+function chatTarget(){
+ const target=$('worker').value;
+ return s.role==='admin'&&['cpu','nvidia','amd'].includes(target)?target:'auto';
+}
+function inventory(){
+ const all=localModelIds(),available=localModelIds(chatTarget());
+ const select=$('model');
+ const preferred=s.role==='guest'?null:s.chatModel;
+ const unavailable=!!preferred&&!available.has(preferred);
+ select.replaceChildren();
+ for(const id of [...available].sort())select.add(new Option(id+' · local',id));
+ if(unavailable){
+  const missing=new Option(preferred+' · unavailable',preferred);
+  missing.disabled=true;
+  select.add(missing);
+ }else if(!available.size)select.add(new Option('No local models for this target',''));
+ select.value=preferred||(available.has('sirussofts-coder')?'sirussofts-coder':
+  (s.role==='guest'?available.values().next().value:[...available].sort()[0]))||'';
+ select.disabled=!available.size||s.role==='guest';
+ $('send').disabled=!available.size||unavailable||s.busy||s.uploading;
  const researchModel=$('researchModel');
  const prior=researchModel.value;
  researchModel.replaceChildren();
@@ -205,12 +222,15 @@ function inventory(){
  else if(all.has('sirussofts-coder'))researchModel.value='sirussofts-coder';
  researchModel.disabled=!all.size;
  $('researchStart').disabled=!all.size;
- $('aiStatus').textContent=all.size?'● Local models available':'○ Inference unavailable';
- $('aiStatus').className='status '+(all.size?'on':'off');
+ $('aiStatus').textContent=unavailable?'○ Selected model unavailable':
+  available.size?'● Local models available':'○ Inference unavailable';
+ $('aiStatus').className='status '+(available.size&&!unavailable?'on':'off');
 }
 async function loadState(){
- const data=await api('/state');s.role=data.role;s.csrf=data.csrf;
- s.username=typeof data.username==='string'&&data.username?data.username:null;
+ const data=await api('/state');
+ const username=typeof data.username==='string'&&data.username?data.username:null;
+ if(s.role!==data.role||s.username!==username)s.chatModel=null;
+ s.role=data.role;s.csrf=data.csrf;s.username=username;
  s.categories=data.categories||[];s.models=data.models||{};
  const roleText=s.role==='admin'?'Administrator':s.role==='user'?'Registered user':'Guest · limited chat';
  $('roleLabel').textContent=roleText+
@@ -617,12 +637,16 @@ async function send(event){
  if(s.attachments.some(a=>a.status==='failed')){
   status('An attached PDF failed parsing. Remove it or upload a readable file.');return;
  }
+ const model=$('model').value,target=chatTarget();
+ if(!localModelIds(target).has(model)){
+  inventory();status('Choose an available local model for the selected compute target.');return;
+ }
  if(s.role!=='guest'&&!s.id){await newChat();if(!s.id)return;}
  s.msgs.push({role:'user',content:text});$('prompt').value='';$('prompt').style.height='';panel('messages');draw();
  s.busy=true;inventory();status('Sending to local Gentoo model…');
  try{
   const body={message:text,profile:$('profile').value,
-   model_id:$('model').value,target:$('worker').value,
+   model_id:model,target,
    use_manuals:s.role==='admin'&&$('useManuals').checked};
   if(s.role==='guest')body.history=s.guest;else body.conversation_id=s.id;
   const result=await api('/jobs','POST',body);s.job=result.job_id;
@@ -634,6 +658,13 @@ async function send(event){
  }catch(e){s.busy=false;s.job=null;inventory();renderAttachments();status(e.message);}
 }
 $('composer').onsubmit=send;
+$('model').addEventListener('change',()=>{
+ if(s.role==='guest')return;
+ const selected=$('model').value;
+ if(localModelIds(chatTarget()).has(selected))s.chatModel=selected;
+ inventory();
+});
+$('worker').addEventListener('change',inventory);
 $('prompt').addEventListener('input',()=>{
  const field=$('prompt');
  field.style.height='auto';

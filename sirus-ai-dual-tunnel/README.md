@@ -359,3 +359,14 @@ fill the shortlist and hide lower-ranked approved evidence. The resulting
 PDF/title/page references are still rechecked before they are used. Both
 databases are read-only during search; this does not re-index changed content
 or import data from another package.
+
+### Selecting a local chat model
+
+For signed-in chats, the **Local LLM** selection stays in place during
+inventory refreshes and when submitting a question. An administrator's
+**Compute** selection only lists models reported on that target; Auto
+continues to use the server's existing worker policy. If the chosen model
+becomes unavailable on that target, the composer retains the choice but
+blocks submission until you select an available model or target. It does
+not switch your request to a different model. Unselected defaults and guest
+rules are unchanged.

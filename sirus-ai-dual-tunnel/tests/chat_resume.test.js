@@ -45,7 +45,8 @@ function http(status){return Object.assign(Error('fixture transport'),{status});
  const initial=await browser();let resolve;
  const pending=new Promise(r=>{resolve=r;});
  const calls=[];
- initial.eval(`s.id='${conv}'`);
+ initial.eval(`s.id='${conv}';s.models={windows:['local-model']}`);
+ initial.element('model').value='local-model';
  initial.element('prompt').value='A legitimate question.';
  initial.route(async(p,m='GET',body)=>{
   calls.push([p,m]);
