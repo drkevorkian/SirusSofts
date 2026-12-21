@@ -664,7 +664,7 @@ function resumeActiveJob(){
 async function send(event){
  event.preventDefault();if(s.busy)return;
  if(openingConversation){status('Wait for the conversation to open.');return;}
- const text=$('prompt').value.trim();if(!text)return;
+ const field=$('prompt'),draft=field.value,text=draft.trim();if(!text)return;
  if(s.uploading){status('Wait for the current attachment upload.');return;}
  if(s.attachments.some(a=>a.status==='queued'||a.status==='processing')){
   status('Your attached PDF is still being extracted; wait for its status to say parsed.');return;
@@ -677,20 +677,30 @@ async function send(event){
   inventory();status('Choose an available local model for the selected compute target.');return;
  }
  if(s.role!=='guest'&&!s.id&&!(await newChat()))return;
- s.msgs.push({role:'user',content:text});$('prompt').value='';$('prompt').style.height='';panel('messages');draw();
+ const view=chatView();
+ const body={message:text,profile:$('profile').value,
+  model_id:model,target,use_manuals:s.role==='admin'&&$('useManuals').checked};
+ if(s.role==='guest')body.history=s.guest;else body.conversation_id=s.id;
  s.busy=true;inventory();status('Sending to local Gentoo model…');
+ let result;
  try{
-  const body={message:text,profile:$('profile').value,
-   model_id:model,target,
-   use_manuals:s.role==='admin'&&$('useManuals').checked};
-  if(s.role==='guest')body.history=s.guest;else body.conversation_id=s.id;
-  const result=await api('/jobs','POST',body);s.job=result.job_id;
-  const conversation=s.id;
-  rememberActiveJob(s.job,conversation);
-  // Update the sidebar title after the message is stored, not after inference.
-  if(s.role!=='guest')try{await refreshConversations();}catch(_){}
-  await watchJob(s.job,conversation);
- }catch(e){s.busy=false;s.job=null;inventory();renderAttachments();status(e.message);}
+  result=await api('/jobs','POST',body);
+  if(typeof result?.job_id!=='string'||!ACTIVE_JOB_ID.test(result.job_id))throw Error('Invalid job receipt');
+ }catch(_){
+  s.busy=false;inventory();renderAttachments();
+  if(sameChat(view))status('Could not confirm the request was queued. Check the conversation before retrying.');
+  return;
+ }
+ if(!sameChat(view)){s.busy=false;inventory();renderAttachments();return;}
+ const conversation=s.id;
+ s.job=result.job_id;
+ rememberActiveJob(s.job,conversation);
+ s.msgs.push({role:'user',content:text});
+ if(field.value===draft){field.value='';field.style.height='';}
+ panel('messages');draw();
+ // Update the sidebar title after the message is stored, not after inference.
+ if(s.role!=='guest')try{await refreshConversations();}catch(_){}
+ await watchJob(result.job_id,conversation);
 }
 $('composer').onsubmit=send;
 $('model').addEventListener('change',()=>{

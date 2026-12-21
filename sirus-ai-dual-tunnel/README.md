@@ -338,6 +338,10 @@ The receipt expires after an hour and is discarded when it belongs to a
 different signed-in account or the job is no longer available. Guest chats and
 other tabs continue to use the existing behavior. If connection failed before
 the browser received a job ID, check the saved conversation before retrying.
+The composer retains the question until the website gets a valid job receipt,
+and an accepted receipt does not clear newer text typed while waiting. If the
+receipt is missing or invalid, the browser does not automatically submit again
+or display an unsaved message as accepted.
 
 ### Unicode replies through the durable output channel
 

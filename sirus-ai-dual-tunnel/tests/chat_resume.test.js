@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
-const source=fs.readFileSync(path.join(__dirname,'../ubuntu/web/app.js'),'utf8');
+const source=fs.readFileSync(process.env.SIRUS_TEST_APP||path.join(__dirname,'../ubuntu/web/app.js'),'utf8');
 const key='sirus-ai-active-job-v1',job='a'.repeat(32),conv='b'.repeat(32);
 const stored=()=>JSON.stringify({job,conversation:conv,role:'admin',username:'operator',started:Date.now()});
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
@@ -42,6 +42,48 @@ async function until(test){
 function http(status){return Object.assign(Error('fixture transport'),{status});}
 
 (async()=>{
+ const prepare=async()=>{
+  const b=await browser();
+  b.eval(`s.id='${conv}';s.models={windows:['local-model']}`);
+  b.element('model').value='local-model';
+  b.element('prompt').value='  A legitimate question.  ';
+  return b;
+ };
+ for(const response of ['rejected','bad-receipt']){
+  const b=await prepare();
+  const receipt=new Promise(r=>{b.resolveReceipt=r;});
+  let posts=0;
+  b.route(async(p,m)=>{
+   assert.equal(p,'/jobs');assert.equal(m,'POST');posts++;
+   await receipt;
+   if(response==='rejected')throw http(503);
+   return {job_id:'not-a-valid-job'};
+  });
+  const waiting=b.eval('send({preventDefault(){}})');
+  await until(()=>posts===1);
+  assert.equal(b.element('prompt').value,'  A legitimate question.  ');
+  assert.equal(b.eval('s.msgs.length'),0);
+  await b.eval('send({preventDefault(){}})');
+  b.resolveReceipt();await waiting;
+  assert.equal(posts,1);
+  assert.equal(b.element('prompt').value,'  A legitimate question.  ');
+  assert.match(b.element('progress').textContent,/Check the conversation before retrying/);
+  assert(!b.eval('s.busy'));assert(!b.storage.has(key));
+ }
+ const edited=await prepare();
+ const receipt=new Promise(r=>{edited.resolveReceipt=r;});
+ edited.route(async(p,m)=>{
+  if(p==='/jobs'&&m==='POST')return receipt;
+  if(p==='/jobs/'+job)return {state:'completed',worker:'windows'};
+  if(p==='/conversations/'+conv)return {messages:[{role:'assistant',content:'Saved answer.'}]};
+  throw Error('unexpected fixture route '+p);
+ });
+ const editing=edited.eval('send({preventDefault(){}})');
+ edited.element('prompt').value='Draft for a different question.';
+ edited.resolveReceipt({job_id:job});await editing;
+ assert.equal(edited.element('prompt').value,'Draft for a different question.');
+ assert.equal(edited.eval('s.msgs[0].content'),'Saved answer.');
+
  const initial=await browser();let resolve;
  const pending=new Promise(r=>{resolve=r;});
  const calls=[];
@@ -57,6 +99,7 @@ function http(status){return Object.assign(Error('fixture transport'),{status});
  });
  const submitted=initial.eval('send({preventDefault(){}})');
  await until(()=>initial.storage.has(key));
+ assert.equal(initial.element('prompt').value,'');
  const saved=initial.storage.get(key);
  assert(!saved.includes('A legitimate question.'));
  assert.deepEqual(Object.keys(JSON.parse(saved)).sort(),['conversation','job','role','started','username']);
