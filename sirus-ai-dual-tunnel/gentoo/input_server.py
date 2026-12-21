@@ -1078,11 +1078,30 @@ class Engine:
         worker = ''
         try:
             original_messages=json.loads(raw_messages)
+            from live_web_search import explicit_query, search as google_search, prompt as web_prompt, source_manifest
+            google_query = explicit_query(original_messages)
+            web_sources = None
+            if google_query is not None:
+                # Explicit search is a distinct public-evidence turn. Never
+                # transmit conversation history, approved manuals, or local knowledge.
+                web_sources = google_search(google_query, self.db)
+                if not web_sources:
+                    with db_connect(self.db) as con:
+                        con.execute('BEGIN IMMEDIATE')
+                        con.execute("UPDATE jobs SET state='completed' WHERE id=?", (job_id,))
+                        add_event(con, job_id, 2, 'started')
+                        add_completed_events(con, job_id,
+                            'Google returned no usable search snippets. No other engine was used.', '')
+                    return True
+                web_system, web_user = web_prompt(google_query, web_sources)
+                original_messages = [web_user]
+                use_manuals = False
+                skip_knowledge = True
             calculation = None
             if use_manuals:
                 from manual_page_compare import answer as compare_approved_pages
                 calculation = compare_approved_pages(manual_query, original_messages)
-            if calculation is None:
+            if calculation is None and web_sources is None:
                 calculation = explicit_answer(original_messages)
             if calculation is not None:
                 with db_connect(self.db) as con:
@@ -1097,6 +1116,8 @@ class Engine:
 
             def build_prompt(messages, manual_budget):
                 # FTS and template measurement stay in the background job.
+                if web_sources is not None:
+                    return [web_system] + messages
                 if use_manuals:
                     try:
                         kwargs = {}
@@ -1163,6 +1184,8 @@ class Engine:
             answer = repair_false_no_access(answer, prompt_messages)
             answer = guard_manual_answer(answer, prompt_messages)
             answer = include_source_manifest(answer, prompt_messages)
+            if web_sources is not None:
+                answer += source_manifest(web_sources)
             if length_capped:
                 # Completion is a transport sentinel, not a claim that the
                 # model fully answered. Put this before any streamed fragments.

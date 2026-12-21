@@ -1,0 +1,22 @@
+# Dedicated private SearXNG instance for Jarvis. Supply SEARXNG_SECRET
+# from a locally generated private environment file, never from Git.
+use_default_settings:
+  engines:
+    keep_only:
+      - google
+general:
+  debug: false
+  instance_name: "Jarvis Google Search"
+search:
+  autocomplete: ""
+  safe_search: 1
+  formats:
+    - json
+server:
+  bind_address: "127.0.0.1"
+  port: 8888
+  limiter: false
+  image_proxy: false
+engines:
+  - name: google
+    disabled: false
