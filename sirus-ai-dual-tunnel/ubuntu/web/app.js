@@ -608,6 +608,13 @@ function finishWatching(job){
  forgetActiveJob(job);s.busy=false;s.job=null;inventory();renderAttachments();
  return true;
 }
+function inferenceProgress(info){
+ if(info?.state==='queued')return 'Queued for inference…';
+ if(info?.state!=='running')return 'Waiting for an inference update…';
+ const worker=new Map([['windows','Windows'],['mac','Mac'],['amd','the AMD worker'],
+  ['nvidia','the NVIDIA worker'],['cpu','the CPU worker'],['gentoo','Gentoo']]).get(info.worker);
+ return worker?'Generating on '+worker+'…':'Generating on a local worker…';
+}
 async function watchJob(job,conversation){
  while(s.busy&&s.job===job){
   try{
@@ -633,7 +640,7 @@ async function watchJob(job,conversation){
     if(finishWatching(job))status('Inference failed. Check the saved conversation before retrying.');
     return;
    }
-   status(info.state==='running'?'Generating on Gentoo…':'Queued for inference…');
+   status(inferenceProgress(info));
   }catch(e){
    if(s.job!==job)return;
    if([401,403,404,410].includes(e.status)){
@@ -681,7 +688,7 @@ async function send(event){
  const body={message:text,profile:$('profile').value,
   model_id:model,target,use_manuals:s.role==='admin'&&$('useManuals').checked};
  if(s.role==='guest')body.history=s.guest;else body.conversation_id=s.id;
- s.busy=true;inventory();status('Sending to local Gentoo model…');
+ s.busy=true;inventory();status('Sending to a local model…');
  let result;
  try{
   result=await api('/jobs','POST',body);

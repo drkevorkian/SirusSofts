@@ -70,6 +70,28 @@ function http(status){return Object.assign(Error('fixture transport'),{status});
   assert.match(b.element('progress').textContent,/Check the conversation before retrying/);
   assert(!b.eval('s.busy'));assert(!b.storage.has(key));
  }
+ for(const [progress,wanted] of [
+  [{state:'queued',worker:'mac'},'Queued for inference…'],
+  [{state:'running',worker:'windows'},'Generating on Windows…'],
+  [{state:'running',worker:'mac'},'Generating on Mac…'],
+  [{state:'running'},'Generating on a local worker…'],
+  [{state:'running',worker:'unexpected worker'},'Generating on a local worker…'],
+  [{state:'starting'},'Waiting for an inference update…'],
+ ]){
+  const b=await prepare();let next;
+  const terminal=new Promise(r=>{next=r;});let polls=0;
+  b.route(async(p,m)=>{
+   if(p==='/jobs'&&m==='POST')return {job_id:job};
+   if(p==='/jobs/'+job)return polls++===0?progress:terminal;
+   if(p==='/conversations/'+conv)return {messages:[]};
+   throw Error('unexpected fixture route '+p);
+  });
+  const watching=b.eval('send({preventDefault(){}})');
+  await until(()=>polls>1);
+  assert.equal(b.element('progress').textContent,wanted);
+  next({state:'completed',worker:'windows'});await watching;
+  assert.equal(b.element('progress').textContent,'Completed on windows');
+ }
  const edited=await prepare();
  const receipt=new Promise(r=>{edited.resolveReceipt=r;});
  edited.route(async(p,m)=>{
