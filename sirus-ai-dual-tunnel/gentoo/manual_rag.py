@@ -1068,7 +1068,10 @@ def _exact_page_request(query):
     return match.group(1).lower(), int(match.group(2)), question
 
 
-def _retrieve_exact_page(source, digest, page, limit):
+_EXACT_PAGE_PART_SCAN = 128
+
+
+def _retrieve_exact_page(source, digest, page, limit, question=""):
     if not digest or limit < 1:
         return []
     with closing(connect_source(source)) as original:
@@ -1084,14 +1087,23 @@ def _retrieve_exact_page(source, digest, page, limit):
         doc = docs[0]
         if doc["status"] != "approved" or doc["reviewed"] != 1 or doc["excerpts"] <= 0:
             return []
+        terms = {_excerpt_search_text(term)[0] for term in _topic_terms(question)}
+        max_refs = min(limit, 5)
+        parts = original.execute("""
+            SELECT part,text FROM excerpts WHERE sha256=? AND page=?
+            AND length(trim(text))>0 ORDER BY part LIMIT ?""",
+            (doc["sha256"], page, _EXACT_PAGE_PART_SCAN if terms else max_refs)).fetchall()
+        if terms:
+            def relevance(row):
+                folded, _ = _excerpt_search_text(row["text"])
+                found = len(terms.intersection(_keyword_candidates(folded)))
+                return -found, row["part"]
+            parts.sort(key=relevance)
         return [
             dict(sha256=doc["sha256"], filename=doc["filename"][:180], page=page,
                  part=row["part"], text=row["text"],
                  title_years=tuple(sorted(model_years(doc["filename"]))))
-            for row in original.execute("""
-                SELECT part,text FROM excerpts WHERE sha256=? AND page=?
-                AND length(trim(text))>0 ORDER BY part LIMIT ?""",
-                (doc["sha256"], page, min(limit, 5)))
+            for row in parts[:max_refs]
         ]
 
 
@@ -1099,8 +1111,8 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
     checked_paths(source, index)
     locator = _exact_page_request(query)
     if locator is not None:
-        digest, page, _ = locator
-        return _retrieve_exact_page(source, digest, page, limit)
+        digest, page, question = locator
+        return _retrieve_exact_page(source, digest, page, limit, question)
     words = keywords(query)
     if not words:
         return []

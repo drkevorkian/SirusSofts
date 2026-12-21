@@ -1649,6 +1649,34 @@ class ManualRagTests(unittest.TestCase):
         self.assertIn("PDF page 8 | SHA256 " + sha, manifest)
         self.assertNotIn("PDF page 9 |", manifest)
 
+    def test_exact_page_prioritizes_question_terms_from_later_parts(self):
+        sha = "1" * 64
+        self.add(sha, "Fixture Cabinet Service Manual.pdf", "approved", 1,
+                 "General introduction, illustrations and blank headings.",page=8)
+        self.add("2"*64, "Separate cabinet instructions.pdf", "approved", 1,
+                 "Lateral hinge calibration from a different manual.",page=8)
+        with closing(ingest.connect(self.disk)) as con:
+            for part in range(2,8):
+                con.execute("INSERT INTO excerpts(sha256,page,part,text) VALUES (?,?,?,?)",
+                            (sha,8,part,"Diagrams and overview only, not the requested instructions."))
+            con.execute("INSERT INTO excerpts(sha256,page,part,text) VALUES (?,?,?,?)",
+                        (sha,8,8,"Lateral hinge calibration from the selected page."))
+            con.execute("INSERT INTO excerpts(sha256,page,part,text) VALUES (?,?,?,?)",
+                        (sha,9,1,"Lateral hinge calibration from a different PDF page."))
+        query=f"manual-page {sha} 8\nHow does lateral hinge calibration work?"
+        rows=rag.retrieve(query,self.source,self.index)
+        self.assertEqual([r["part"] for r in rows],[8,1,2,3,4])
+        self.assertTrue(all((r["sha256"],r["page"])==(sha,8) for r in rows))
+        context=rag.augment([{"role":"user","content":query}],query,self.source,self.index,max_context=1400)
+        text=context[0]["content"]
+        self.assertIn("Lateral hinge calibration from the selected page",text)
+        self.assertNotIn("different PDF page",text)
+        self.assertNotIn("different manual",text)
+        manifest=rag.include_source_manifest("The selected PDF page names hinge calibration [M1].",context)
+        self.assertIn("PDF page 8 | SHA256 "+sha,manifest)
+        unqualified=f"manual-page {sha} 8"
+        self.assertEqual([r["part"] for r in rag.retrieve(unqualified,self.source,self.index)],[1,2,3,4,5])
+
     def test_exact_cited_page_withholds_missing_and_malformed_inputs(self):
         sha = "a" * 64
         self.add(sha, "Fixture Cabinet Service Manual.pdf", "approved", 1,
