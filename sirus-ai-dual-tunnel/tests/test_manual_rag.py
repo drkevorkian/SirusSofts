@@ -651,6 +651,60 @@ class ManualRagTests(unittest.TestCase):
         self.assertEqual({row["filename"] for row in passages},
                          {"MY27 Defender HD-11 Shop Manual.pdf"})
 
+    def add_fixture_pages(self, sha, count, text):
+        with closing(ingest.connect(self.disk)) as con:
+            con.executemany("INSERT INTO excerpts(sha256,page,part,text) VALUES (?,?,?,?)",
+                            ((sha, page, 1, text) for page in range(2, count+1)))
+            con.execute("UPDATE documents SET pages=?,excerpts=? WHERE sha256=?", (count,count,sha))
+
+    def assert_legacy_shortlist_hidden(self, query, expected_sha):
+        # Reproduce the old ranking-before-approval budget using actual FTS.
+        with closing(rag.connect_index(self.index)) as con:
+            for expression in rag._fts_passes(query, False):
+                shortlist = con.execute("""
+                    SELECT p.sha256 FROM manual_fts f JOIN indexed_parts p ON p.rowid=f.rowid
+                    WHERE manual_fts MATCH ? ORDER BY bm25(manual_fts, 0.1, 1.0) LIMIT 400
+                    """, (expression,)).fetchall()
+                self.assertEqual(len(shortlist), 400)
+                self.assertNotIn(expected_sha, {row["sha256"] for row in shortlist})
+
+    def test_retrieval_ignores_revoked_and_stale_excerpts_before_the_fts_limit(self):
+        revoked, stale, current = "1"*64, "2"*64, "3"*64
+        old_text = "Hinge adjustment. Hinge adjustment. Hinge adjustment."
+        valid_text = "Correct fixture hinge adjustment. Inspect the pivot." + " unrelated filler" * 120
+        self.add(revoked, "Revoked Fixture Manual.pdf", "approved", 1, old_text)
+        self.add(stale, "Changed Fixture Manual.pdf", "approved", 1, old_text)
+        self.add(current, "Current Fixture Manual.pdf", "approved", 1, valid_text, page=18)
+        self.add_fixture_pages(revoked, 410, old_text)
+        self.add_fixture_pages(stale, 410, old_text)
+        rag.sync(self.source, self.index)
+        with closing(ingest.connect(self.disk)) as con:
+            con.execute("UPDATE documents SET reviewed=0 WHERE sha256=?", (revoked,))
+            con.execute("UPDATE excerpts SET text=? WHERE sha256=?", ("Different reviewed text.",stale))
+        query = "hinge adjustment"
+        self.assert_legacy_shortlist_hidden(query, current)
+        before_index = self.index.read_bytes()
+        refs = rag.retrieve(query, self.source, self.index)
+        self.assertEqual([(r["sha256"],r["page"],r["text"]) for r in refs], [(current,18,valid_text)])
+        question = [{"role":"user","content":query}]
+        with_context = rag.augment(question, query, self.source, self.index)
+        self.assertIn("Correct fixture hinge adjustment", with_context[0]["content"])
+        self.assertNotIn("Revoked Fixture Manual", with_context[0]["content"])
+        self.assertNotIn("Changed Fixture Manual", with_context[0]["content"])
+        self.assertEqual(self.index.read_bytes(), before_index)
+
+    def test_explicitly_excluded_manuals_do_not_use_up_the_fts_limit(self):
+        wiring, bulletin = "1"*64, "2"*64
+        old_text = "Primary clutch removal. Primary clutch removal. Wiring diagrams."
+        valid_text = "Primary clutch removal from the correct bulletin." + " unrelated filler" * 120
+        self.add(wiring, "Wiring Diagram.pdf", "approved", 1, old_text)
+        self.add(bulletin, "Clutch Service Bulletin.pdf", "approved", 1, valid_text, page=8)
+        self.add_fixture_pages(wiring, 410, old_text)
+        rag.sync(self.source, self.index)
+        query = "primary clutch removal; do not cite wiring diagrams"
+        refs = rag.retrieve(query, self.source, self.index)
+        self.assertEqual([(r["sha256"],r["page"]) for r in refs], [(bulletin,8)])
+
     def test_generic_wiring_exclusion_keeps_relevant_non_wiring_reference(self):
         wiring, bulletin = "a"*64, "b"*64
         self.add(wiring, "Wiring Diagram.pdf", "approved", 1,

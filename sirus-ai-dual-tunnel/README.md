@@ -348,3 +348,14 @@ join back to the exact original text. Short answers retain one terminal
 event, and the writer commits a complete answer with its terminal state
 in one transaction. The gateway protocol and existing website limits are
 unchanged. This does not rewrite historical outbox events.
+
+### Retrieval with a stale derived index
+
+The manual search index is a ranking aid, not an approval authority. Search
+eligibility now checks the current approved catalog, exact title and excerpt
+text, and the requested manual scope **before** the ranked candidate limit.
+Revoked manuals, changed excerpts and explicitly excluded manuals cannot
+fill the shortlist and hide lower-ranked approved evidence. The resulting
+PDF/title/page references are still rechecked before they are used. Both
+databases are read-only during search; this does not re-index changed content
+or import data from another package.

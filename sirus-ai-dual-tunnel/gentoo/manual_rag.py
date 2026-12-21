@@ -1131,45 +1131,42 @@ def retrieve(query: str, source: Path = SOURCE, index: Path = INDEX, limit=5):
                            and not (excludes_wiring and WIRING_FILENAME.search(
                                str(row["filename"]).lower().replace("_", " ").replace("-", " ")))}
         passes = _fts_passes(query, bool(scoped))
-        if not passes:
+        if not doc_ids or not passes:
             return []
+        # The candidate limit applies after eligibility, not to dirty FTS
+        # hits. Revoked manuals and stale excerpts must not crowd out current
+        # evidence before approval, title and page text are checked.
+        dst.execute("ATTACH DATABASE ? AS approved_source",
+                    (source.as_uri() + "?mode=ro",))
+        dst.create_function("in_requested_manual_scope", 1, doc_ids.__contains__,
+                            deterministic=True)
         valid = {}
         for stage, expression in enumerate(passes):
-            params = [expression]
-            sql = """
+            candidates = dst.execute("""
                 SELECT f.rowid,f.filename,f.body,p.sha256,p.page,p.part,
+                       d.filename AS approved_filename,
                        bm25(manual_fts, 0.1, 1.0) AS score
                 FROM manual_fts AS f JOIN indexed_parts AS p ON p.rowid=f.rowid
-                WHERE manual_fts MATCH ?"""
-            if scoped:
-                sql += " AND p.sha256 IN (" + ",".join("?" for _ in scope_ids) + ")"
-                params.extend(scope_ids)
-            sql += " ORDER BY score LIMIT 400"
-            candidates = dst.execute(sql, params).fetchall()
+                JOIN approved_source.documents AS d ON d.sha256=p.sha256
+                JOIN approved_source.excerpts AS e
+                     ON e.sha256=p.sha256 AND e.page=p.page AND e.part=p.part
+                WHERE manual_fts MATCH ? AND in_requested_manual_scope(p.sha256)
+                  AND d.status='approved' AND d.reviewed=1 AND d.excerpts>0
+                  AND substr(d.filename,1,180)=f.filename COLLATE BINARY
+                  AND e.text=f.body COLLATE BINARY
+                ORDER BY score LIMIT 400
+                """, (expression,)).fetchall()
             for row in candidates:
                 if _rave_requested(query) and not _rave_evidence(row["body"]):
                     continue  # Ignore pages that only mention the model/850.
                 sha = row["sha256"]
-                if sha not in doc_ids:
-                    continue
-                # The derived FTS index is not evidence on its own. Approval
-                # can remain valid while the title or extracted page changes.
-                doc = original.execute("""
-                    SELECT d.filename,e.text FROM documents d
-                    JOIN excerpts e ON e.sha256=d.sha256
-                    WHERE d.sha256=? AND d.status='approved' AND d.reviewed=1
-                    AND d.excerpts>0 AND e.page=? AND e.part=?""",
-                    (sha,row["page"],row["part"])).fetchone()
-                if (doc is None or doc["filename"][:180] != row["filename"]
-                        or doc["text"] != row["body"]):
-                    continue
                 key = (sha, row["page"], row["part"])
                 rank = _page_rank(row, query, stage)
                 if key not in valid or rank < valid[key][0]:
                     valid[key] = (rank, dict(
                         sha256=sha, filename=row["filename"], page=row["page"],
                         part=row["part"], text=row["body"],
-                        title_years=tuple(sorted(model_years(doc["filename"]))),
+                        title_years=tuple(sorted(model_years(row["approved_filename"]))),
                         variant_unverified=(
                             (_summit_requested(query) and
                              not re.search(r"\bsummit\b",str(row["filename"]),re.I))
