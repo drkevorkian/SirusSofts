@@ -120,8 +120,11 @@ function nav(){
  bar.hidden=!current;
  if(current)$('conversationName').textContent=current.title;
 }
+let conversationRequest=0, openingConversation=false, attachmentRequest=0;
+function chatView(){return [conversationRequest,s.role,s.username,s.id];}
+function sameChat(view){return view.every((value,i)=>value===chatView()[i]);}
 async function deleteConversation(id){
- if(s.role==='guest'||s.busy||s.uploading)return;
+ if(s.role==='guest'||s.busy||s.uploading||openingConversation)return;
  const item=s.convs.find(c=>c.id===id);if(!item)return;
  if(!confirm('Move "'+item.title+'" to Deleted chats? It can be restored later.'))return;
  try{
@@ -136,7 +139,7 @@ async function deleteConversation(id){
  }catch(e){status(e.message);}
 }
 async function restoreConversation(id){
- if(s.role==='guest'||s.busy||s.uploading)return;
+ if(s.role==='guest'||s.busy||s.uploading||openingConversation)return;
  try{
   await api('/conversations/'+id+'/restore','POST',{});
   s.deletedView=false;
@@ -162,21 +165,43 @@ async function refreshConversations(){
  nav();
 }
 async function openConversation(id){
- if(s.busy)return;
- try{s.msgs=(await api('/conversations/'+id)).messages||[];
-  s.id=id;nav();panel('messages');draw();status('');await refreshAttachments();}
- catch(e){status(e.message);}
+ if(s.busy||s.uploading)return;
+ ++conversationRequest;
+ const view=chatView();
+ openingConversation=true;
+ status('Opening conversation…');
+ try{
+  const data=await api('/conversations/'+id);
+  if(!sameChat(view)||s.busy||s.uploading)return;
+  s.id=id;s.msgs=data.messages||[];s.attachments=[];
+  nav();panel('messages');draw();renderAttachments();status('');
+  const opened=chatView();
+  try{await refreshAttachments();}
+  catch(e){if(sameChat(opened))status('Attachments unavailable: '+e.message);}
+ }catch(e){if(sameChat(view))status(e.message);}
+ finally{if(conversationRequest===view[0]){openingConversation=false;renderAttachments();}}
 }
 async function newChat(title='New conversation'){
- if(s.busy)return false;
- if(s.role==='guest'){s.id=null;s.msgs=[];s.guest=[];sessionStorage.removeItem('sirus-ai-guest-history');}
- else {try{s.id=(await api('/conversations','POST',{title})).id;
-   s.deletedView=false;
-   s.msgs=[];s.attachments=[];renderAttachments();await refreshConversations();}catch(e){status(e.message);return false;}}
- s.deletedView=false;
- closeMobileConversations();
- panel('messages');draw();renderAttachments();$('prompt').focus();status('');
- return true;
+ if(s.busy||s.uploading)return false;
+ ++conversationRequest;
+ const view=chatView();
+ openingConversation=true;
+ try{
+  if(s.role==='guest'){s.id=null;s.msgs=[];s.guest=[];sessionStorage.removeItem('sirus-ai-guest-history');}
+  else {
+   const created=await api('/conversations','POST',{title});
+   if(!sameChat(view))return false;
+   s.id=created.id;s.deletedView=false;
+   s.msgs=[];s.attachments=[];renderAttachments();
+   const opened=chatView();
+   await refreshConversations();
+   if(!sameChat(opened))return false;
+  }
+  s.deletedView=false;closeMobileConversations();panel('messages');
+  draw();renderAttachments();$('prompt').focus();status('');
+  return true;
+ }catch(e){if(conversationRequest===view[0])status(e.message);return false;}
+ finally{if(conversationRequest===view[0]){openingConversation=false;renderAttachments();}}
 }
 function showNewChatDialog(){
  if(s.busy)return;
@@ -229,7 +254,9 @@ function inventory(){
 async function loadState(){
  const data=await api('/state');
  const username=typeof data.username==='string'&&data.username?data.username:null;
- if(s.role!==data.role||s.username!==username)s.chatModel=null;
+ if(s.role!==data.role||s.username!==username){
+  s.chatModel=null;++conversationRequest;openingConversation=false;
+ }
  s.role=data.role;s.csrf=data.csrf;s.username=username;
  s.categories=data.categories||[];s.models=data.models||{};
  const roleText=s.role==='admin'?'Administrator':s.role==='user'?'Registered user':'Guest · limited chat';
@@ -493,6 +520,7 @@ window.setInterval(async()=>{
  finally{researchPolling=false;}
 },5000);
 function renderAttachments(){
+ const view=chatView();
  const tray=$('attachmentTray');tray.replaceChildren();
  tray.hidden=s.role==='guest'||!s.attachments.length;
  for(const item of s.attachments){
@@ -502,10 +530,11 @@ function renderAttachments(){
    const remove=el('button','×');remove.type='button';remove.className='remove-attachment';
    remove.title='Remove attachment from this conversation';
    remove.onclick=async()=>{
-    if(!s.id)return;
-    try{await api('/conversations/'+s.id+'/attachments/'+item.id,'DELETE');
-     await refreshAttachments();status('Attachment removed.');}
-    catch(e){status(e.message);}
+    if(!s.id||openingConversation||s.busy||s.uploading||!sameChat(view))return;
+    try{await api('/conversations/'+view[3]+'/attachments/'+item.id,'DELETE');
+     if(!sameChat(view))return;
+     await refreshAttachments();if(sameChat(view))status('Attachment removed.');}
+    catch(e){if(sameChat(view))status(e.message);}
    };
    badge.append(remove);
   }
@@ -514,30 +543,35 @@ function renderAttachments(){
 }
 async function refreshAttachments(){
  if(s.role==='guest'||!s.id){s.attachments=[];renderAttachments();return;}
- const data=await api('/conversations/'+s.id+'/attachments');
+ const view=chatView(),request=++attachmentRequest;
+ const data=await api('/conversations/'+view[3]+'/attachments');
+ if(!sameChat(view)||request!==attachmentRequest)return;
  s.attachments=data.attachments||[];renderAttachments();
 }
 $('chatAttach').addEventListener('change',async()=>{
  const files=[...$('chatAttach').files];$('chatAttach').value='';
- if(!files.length||s.role==='guest'||s.uploading||s.busy)return;
- if(!s.id){await newChat();if(!s.id)return;}
+ if(!files.length||s.role==='guest'||s.uploading||s.busy||openingConversation)return;
+ if(!s.id&&!(await newChat()))return;
+ const view=chatView();
  s.uploading=true;inventory();
  try{
   for(const file of files){
+   if(!sameChat(view))return;
    const form=new FormData();
    form.append('file',file);
    const selected=$('profile').value;
    form.append('profile',selected==='auto'?(s.categories[0]||{}).slug:selected);
    status('Attaching '+file.name+'…');
-   await api('/conversations/'+s.id+'/attachments','POST',form);
+   await api('/conversations/'+view[3]+'/attachments','POST',form);
   }
+  if(!sameChat(view))return;
   await refreshAttachments();
-  status('Attachments added. Text files are ready; PDF processing may take longer.');
- }catch(e){status(e.message);try{await refreshAttachments();}catch(_){}}
+  if(sameChat(view))status('Attachments added. Text files are ready; PDF processing may take longer.');
+ }catch(e){if(sameChat(view)){status(e.message);try{await refreshAttachments();}catch(_){}}}
  finally{s.uploading=false;inventory();}
 });
 window.setInterval(async()=>{
- if(s.role==='guest'||!s.id||s.uploading||
+ if(s.role==='guest'||!s.id||s.uploading||openingConversation||
     !s.attachments.some(a=>a.status==='queued'||a.status==='processing')||document.hidden)return;
  try{await refreshAttachments();}catch(_){}
 },3500);
@@ -629,6 +663,7 @@ function resumeActiveJob(){
 }
 async function send(event){
  event.preventDefault();if(s.busy)return;
+ if(openingConversation){status('Wait for the conversation to open.');return;}
  const text=$('prompt').value.trim();if(!text)return;
  if(s.uploading){status('Wait for the current attachment upload.');return;}
  if(s.attachments.some(a=>a.status==='queued'||a.status==='processing')){
@@ -641,7 +676,7 @@ async function send(event){
  if(!localModelIds(target).has(model)){
   inventory();status('Choose an available local model for the selected compute target.');return;
  }
- if(s.role!=='guest'&&!s.id){await newChat();if(!s.id)return;}
+ if(s.role!=='guest'&&!s.id&&!(await newChat()))return;
  s.msgs.push({role:'user',content:text});$('prompt').value='';$('prompt').style.height='';panel('messages');draw();
  s.busy=true;inventory();status('Sending to local Gentoo model…');
  try{
@@ -675,7 +710,7 @@ $('prompt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){
 $('newChat').onclick=showNewChatDialog;
 $('deleteCurrent').onclick=()=>{if(s.id)void deleteConversation(s.id);};
 $('deletedChatsToggle').onclick=async()=>{
- if(s.role==='guest'||s.busy||s.uploading)return;
+ if(s.role==='guest'||s.busy||s.uploading||openingConversation)return;
  const previous=s.deletedView;
  s.deletedView=!previous;
  try{await refreshConversations();}

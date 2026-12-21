@@ -370,3 +370,11 @@ becomes unavailable on that target, the composer retains the choice but
 blocks submission until you select an available model or target. It does
 not switch your request to a different model. Unselected defaults and guest
 rules are unchanged.
+
+### Switching chats during uploads
+
+Conversation views and attachment status belong to the selected chat. If two
+opens overlap, the last selection wins, even when the earlier reply arrives
+later. Wait for an ongoing attachment batch before switching chats; it always
+uploads to the conversation where it began. The site does not submit a message
+while its destination conversation is still loading.
