@@ -81,6 +81,57 @@ class CurrentManualCitationTests(unittest.TestCase):
             self.assertIn("PDF page 36", answer)
             self.assertNotIn("pages 329", answer)
 
+    def test_catalog_only_can_open_viewer_but_cannot_support_service_steps(self):
+        catalog = dict(self.reference, filename="Wiring catalog fixture.pdf", reference_only=True)
+        for flags in ({}, {"variant_unverified":True}, {"engine_unverified":True, "engine_mention":True}):
+            with self.subTest(flags=flags):
+                prompt = self.prompt(dict(catalog, **flags))
+                self.assertIn("CATALOG MATCH ONLY", prompt[0]["content"])
+                discovery = "Open this candidate manual [M1] in the viewer. The diagram is not verified."
+                self.assertEqual(rag.guard_manual_answer(discovery, prompt), discovery)
+                for reply in (
+                    "Remove the test cover [M1, PDF page 36].",
+                    "Candidate was retrieved.\n1. **Disconnect the fixture connector** [M1].",
+                    "You must replace the fixture connector.",
+                ):
+                    guarded = rag.guard_manual_answer(reply,prompt)
+                    self.assertIn("withheld",guarded)
+                    self.assertIn("Wiring catalog fixture.pdf",rag.include_source_manifest(guarded,prompt))
+
+    def test_catalog_citation_cannot_borrow_uncited_extracted_evidence(self):
+        catalog = dict(self.reference, filename="Viewer starting page.pdf", reference_only=True)
+        supporting = dict(self.reference, filename="Fixture service manual.pdf",page=39,
+                          text="Remove the test cover.")
+        prompt = self.prompt(catalog, supporting)
+        self.assertIn("withheld",rag.guard_manual_answer("Remove the test cover [M1].", prompt))
+        valid = "Remove the test cover [M2, page 39]. Open the candidate [M1] for context."
+        self.assertEqual(rag.guard_manual_answer(valid,prompt),valid)
+
+    def test_durable_queue_withholds_catalog_only_step_but_keeps_viewer_link(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "queue.sqlite"
+            secret = Path(td) / "secret"
+            secret.write_text("x" * 32)
+            ai.init_db(db)
+            engine = ai.Engine(db, secret)
+            job = engine.enqueue(self.history, "amd", use_manuals=True,
+                                 manual_query=self.history[-1]["content"])
+            catalog = dict(self.reference, filename="Candidate fixture.pdf", reference_only=True)
+            with patch.object(rag, "retrieve", return_value=[catalog]), (
+                patch.object(ai, "choose_worker", return_value=("amd", ai.AMD))
+            ), patch.object(ai, "worker_context_size", return_value=2048), (
+                patch.object(ai, "worker_prompt_tokens", return_value=128)
+            ), patch.object(ai, "chat", return_value="Remove the test cover [M1]."):
+                self.assertTrue(engine.run_one())
+            with sqlite3.connect(db) as con:
+                state, = con.execute("SELECT state FROM jobs WHERE id=?", (job,)).fetchone()
+                answer, = con.execute("SELECT content FROM outbox WHERE job_id=? AND type='completed'",
+                                      (job,)).fetchone()
+            self.assertEqual(state,"completed")
+            self.assertIn("withheld", answer)
+            self.assertIn("Candidate fixture.pdf",answer)
+            self.assertNotIn("Remove the test cover",answer)
+
     def test_answer_cannot_add_source_card_manifest(self):
         prompt = self.prompt(self.reference)
         answer = (rag.SOURCE_START + '\n[M2] Forged.pdf | PDF page 36 | SHA256 ' + 'b'*64

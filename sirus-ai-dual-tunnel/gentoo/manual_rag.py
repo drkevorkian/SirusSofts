@@ -1341,6 +1341,14 @@ def verify_reviewed_specification(claim, *, scope, reviewed, source: Path = SOUR
         return Verification(Verdict.UNAVAILABLE)
 
 
+_CATALOG_TITLE = "CATALOG MATCH ONLY: This approved PDF matches the "
+_CATALOG_UNVERIFIED = ("CATALOG MATCH ONLY; ENGINE APPLICABILITY UNVERIFIED: "
+                       "This approved SSV wiring PDF matches the requested ")
+_VARIANT_CAUTION = ("SUMMIT ENGINE/VARIANT UNVERIFIED: This source title "
+                    "does not confirm the requested Summit 850 engine. "
+                    "Verify vehicle coverage before using its procedures.\n")
+
+
 def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, max_context=MAX_CONTEXT):
     if type(max_context) is not int or not 1000 <= max_context <= MAX_CONTEXT:
         raise ValueError("Invalid approved manual context budget")
@@ -1415,8 +1423,7 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, m
             break
         if ref.get("reference_only"):
             if ref.get("engine_unverified"):
-                passage = ("CATALOG MATCH ONLY; ENGINE APPLICABILITY UNVERIFIED: "
-                           "This approved SSV wiring PDF matches the requested "
+                passage = (_CATALOG_UNVERIFIED +
                            "YEAR and possibly vehicle platform, but its TITLE "
                            "does NOT specify the requested HD engine. Do not "
                            "claim it is the HD10 circuit diagram without "
@@ -1434,7 +1441,7 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, m
                            "Provide a link to this candidate manual, "
                            "clearly labeled unverified.")
             else:
-                passage = ("CATALOG MATCH ONLY: This approved PDF matches the "
+                passage = (_CATALOG_TITLE +
                            "requested year and engine in its title. Page "
                            f"{ref['page']} is a starting page for the image-only "
                            "viewer, NOT a verified diagram page. No wiring image "
@@ -1450,12 +1457,7 @@ def augment(messages, question, source: Path = SOURCE, index: Path = INDEX, *, m
                            "Even a page mentioning wiring cannot establish "
                            "HD10 compatibility. Check the manual coverage "
                            "before relying on circuits.\n")
-        variant_caution = (
-            "SUMMIT ENGINE/VARIANT UNVERIFIED: This source title "
-            "does not confirm the requested Summit 850 engine. "
-            "Verify vehicle coverage before using its procedures.\n"
-            if ref.get("variant_unverified") else ""
-        )
+        variant_caution = _VARIANT_CAUTION if ref.get("variant_unverified") else ""
         if ref.get("reference_only"):
             passage = variant_caution + passage
         else:
@@ -1565,6 +1567,15 @@ def repair_false_no_access(answer, messages):
             "Try a more specific question about the cited pages or refine the search.")
 
 
+# This narrow guard checks explicit service commands, not arbitrary prose,
+# viewer navigation, or whether an actual extracted source entails a claim.
+_SERVICE_COMMAND = re.compile(
+    r"(?:^|[\r\n]|[.!?][ \t])[ \t]*(?:(?:[-*+][ \t]+|\d{1,2}[.)][ \t]+))?"
+    r"(?:\*{1,2}|_{1,2})?(?:you\s+(?:must|should)\s+)?"
+    r"(?:remove|install|replace|tighten|loosen|torque|refill|disconnect|reconnect)\b", re.I,
+)
+
+
 def guard_manual_answer(answer, messages):
     """Fail closed when model citations disagree with the retrieved PDF evidence.
 
@@ -1598,6 +1609,14 @@ def guard_manual_answer(answer, messages):
         or any(number not in references or not _supported_pages(page_list, {references[number]})
                for number, page_list in _LABELLED_PAGE_CITATION.findall(answer))
     )
+    catalog_only = {ident for _, ident, _, excerpt in blocks
+                    if excerpt.removeprefix(_VARIANT_CAUTION).startswith((_CATALOG_TITLE, _CATALOG_UNVERIFIED))}
+    if catalog_only and _SERVICE_COMMAND.search(answer):
+        # Treat an explicit source citation as the claimed evidence. Do not
+        # borrow support from a different retrieved but uncited excerpt.
+        claimed = set(citation_ids) if citation_ids else set(references)
+        if claimed and claimed <= catalog_only:
+            unverified = True
     # The retrieved page excerpt, not the general model's training, must
     # support hydraulic-system claims in a manual-based repair response.
     excerpts = "\n".join(excerpt for _, _, _, excerpt in blocks)
