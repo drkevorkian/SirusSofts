@@ -745,7 +745,11 @@ class Engine:
         if not use_manuals and manual_query:
             raise ValueError('Unexpected manual query without permission')
         job_id = uuid.uuid4().hex
+        encoded_messages = json.dumps(messages)
         with db_connect(self.db) as con:
+            # Serialize admission with other submits and worker state changes.
+            # The initial queued event must commit with the admitted job.
+            con.execute('BEGIN IMMEDIATE')
             queue_size = con.execute("SELECT count(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
             if queue_size >= STALE_JOB_LIMIT:
                 raise RuntimeError('Inference queue full; try again after current tasks finish')
@@ -753,7 +757,7 @@ class Engine:
                 (id,messages,target,state,created,worker,profile,model_id,
                  skip_knowledge,max_tokens,use_manuals,manual_query)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
-                (job_id,json.dumps(messages),target,'queued',time.time(),'',
+                (job_id,encoded_messages,target,'queued',time.time(),'',
                  profile,model_id,int(skip_knowledge),max_tokens,
                  int(use_manuals),manual_query))
             add_event(con, job_id, 1, 'queued')
