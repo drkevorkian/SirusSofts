@@ -94,6 +94,38 @@ class BudgetTests(unittest.TestCase):
                 self.assertEqual(con.execute('SELECT state FROM jobs WHERE id=?',(job,)).fetchone()[0],'completed')
                 self.assertIn('test.pdf',con.execute("SELECT content FROM outbox WHERE job_id=? AND type='completed'",(job,)).fetchone()[0])
 
+
+    def test_manual_followup_scope_is_bound_before_history_trimming(self):
+        with tempfile.TemporaryDirectory() as d:
+            db=str(Path(d)/'queue.sqlite3')
+            ai.init_db(db)
+            eng=ai.Engine.__new__(ai.Engine)
+            eng.db=db
+            eng.knowledge=None
+            eng.gpu_percent=100
+            eng.gpu_only=True
+            eng.interactive_amd2=False
+            question="What torque on the same vehicle?"
+            messages=[{"role":"user","content":"MY24 Defender HD10: where is the plug?"},
+                      {"role":"assistant","content":"y"*2300},
+                      {"role":"user","content":question}]
+            job=eng.enqueue(messages,'amd',max_tokens=256,use_manuals=True,manual_query=question)
+            from manual_page_compare import answer
+            def augment(messages, query, **kwargs):
+                self.assertEqual(query,question+" Defender HD10 MY2024")
+                return self.compact_evidence(messages,kwargs.get('max_context'))
+            with mock.patch("manual_page_compare.answer",wraps=answer) as comparison, (
+                mock.patch.object(ai,'choose_worker',return_value=('amd',ai.AMD))
+            ), mock.patch.object(ai,'augment_manuals',side_effect=augment), (
+                mock.patch.object(ai,'chat',return_value='Source [M1].')
+            ) as model:
+                self.assertTrue(eng.run_one())
+            comparison.assert_called_once_with(question,messages)
+            self.assertEqual(model.call_args.args[1][1:],messages[-1:])
+            with sqlite3.connect(db) as con:
+                self.assertEqual(con.execute('SELECT state FROM jobs WHERE id=?',(job,)).fetchone()[0],
+                                 'completed')
+
     @staticmethod
     def compact_evidence(messages,budget):
         length=2600 if budget is None else budget//3

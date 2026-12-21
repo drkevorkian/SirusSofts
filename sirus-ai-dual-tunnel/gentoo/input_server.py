@@ -109,7 +109,7 @@ from research_admin_auth import verify as verify_research_admin, init_schema as 
 from relationship_scheduler import (index_if_idle as index_relationships_if_idle,
                                     recheck_if_idle as recheck_procedures_if_idle,
                                     discover_if_idle as discover_procedures_if_idle)
-from manual_rag import INDEX as MANUAL_FTS_INDEX
+from manual_rag import INDEX as MANUAL_FTS_INDEX, scoped_followup_query
 from research_loop import (validated_spec, read_source, pass_messages,
                            list_local_manuals, pdf_segments)
 from manual_rag import (augment as augment_manuals, sync as sync_manuals,
@@ -1092,6 +1092,9 @@ class Engine:
                     add_completed_events(con, job_id, calculation, '')
                     con.execute('COMMIT')
                 return True
+            retrieval_query = (scoped_followup_query(manual_query, original_messages)
+                               if use_manuals else manual_query)
+
             def build_prompt(messages, manual_budget):
                 # FTS and template measurement stay in the background job.
                 if use_manuals:
@@ -1102,7 +1105,7 @@ class Engine:
                             kwargs["index"] = index
                         if manual_budget is not None:
                             kwargs["max_context"] = manual_budget
-                        messages=augment_manuals(messages,manual_query,**kwargs)
+                        messages=augment_manuals(messages,retrieval_query,**kwargs)
                     except (RetrievalUnavailable,sqlite3.Error,OSError) as exc:
                         raise RuntimeError('Approved local manual retrieval unavailable') from exc
                 if self.knowledge and not skip_knowledge:

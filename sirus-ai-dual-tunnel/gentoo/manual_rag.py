@@ -485,6 +485,49 @@ def requested_model_years(query):
     return model_years(without_exclusions)
 
 
+_SAME_VEHICLE = re.compile(
+    r"\b(?:for|on|of)\s+(?:the|that)\s+same\s+(?:model|vehicle|machine)\s*[?.!]?\s*$", re.I)
+_SCOPE_VEHICLE = r"(?:defender|traxter)"
+_SCOPE_ENGINE = r"hd[\s_-]*\d{1,2}"
+_SCOPE_YEAR = r"(?:my[\s_-]*(?:20)?\d{2}|20\d{2})"
+_SCOPE_OTHER = (
+    r"(?:maverick|commander|outlander|renegade|summit|ski[\s_-]*doo|sea[\s_-]*doo|"
+    r"polaris|honda|yamaha|kawasaki|suzuki|cf[\s_-]*moto|teryx|ranger|rzr|talon|pioneer)"
+)
+_SCOPE_PREFIX = re.compile(
+    rf"^(?:(?:for|on|my|the)\s+){{0,3}}"
+    rf"(?:{_SCOPE_YEAR}\s+(?:can[\s_-]*am\s+)?{_SCOPE_VEHICLE}\s+{_SCOPE_ENGINE}"
+    rf"|(?:can[\s_-]*am\s+)?{_SCOPE_VEHICLE}\s+{_SCOPE_ENGINE}\s+{_SCOPE_YEAR})\b", re.I)
+_SCOPE_UNTRUSTED = re.compile(r"[\r\n\x22\x60“”]|^\s*[>'‘]|\[(?:begin|end|m\d|knowledge)\b", re.I)
+
+
+def scoped_followup_query(question, messages):
+    """Inherit explicit prior user scope for search only, not for the chat text."""
+    if (not isinstance(question, str) or len(question) > 512 or _SCOPE_UNTRUSTED.search(question)
+            or not _SAME_VEHICLE.search(question) or _exact_page_request(question) is not None
+            or re.search(rf"\b(?:{_SCOPE_VEHICLE}|{_SCOPE_ENGINE}|{_SCOPE_OTHER})\b", question, re.I)
+            or model_years(question) or not messages or messages[-1].get("role") != "user"):
+        return question
+    prev = next((m for m in reversed(messages[:-1]) if m.get("role") == "user"), None)
+    prior = prev.get("content") if prev else None
+    if (not isinstance(prior, str) or len(prior) > 1000 or _SCOPE_UNTRUSTED.search(prior)
+            or re.search(rf"\b{_SCOPE_OTHER}\b", prior, re.I)):
+        return question
+    prior = prior.strip()
+    scope = _SCOPE_PREFIX.match(prior)
+    if not scope or re.match(r"\s*(?:[-–—/,]\s*\d|(?:to|through|and|or)\s+\d)",
+                             prior[scope.end():], re.I):
+        return question
+    vehicles = set(re.findall(rf"\b{_SCOPE_VEHICLE}\b", prior.lower()))
+    engines = {re.sub(r"[\s_-]+", "", e.lower())
+               for e in re.findall(rf"\b{_SCOPE_ENGINE}\b", prior, re.I)}
+    years = model_years(prior)
+    if len(vehicles) != 1 or len(engines) != 1 or len(years) != 1:
+        return question
+    return (f"{question.rstrip()} {next(iter(vehicles)).title()} "
+            f"{next(iter(engines)).upper()} MY{next(iter(years))}")
+
+
 def _summit_requested(query):
     return bool(re.search(r"\bsummit\b", query, re.I))
 

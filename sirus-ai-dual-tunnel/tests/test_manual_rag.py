@@ -37,6 +37,48 @@ class ManualRagTests(unittest.TestCase):
         self.mounted.start()
         self.addCleanup(self.mounted.stop)
 
+
+    def test_same_vehicle_followup_uses_only_prior_exact_approved_manual(self):
+        for sha, title, page in (("a", "DEFENDER HD10 MY24", 12),
+                                 ("b", "OUTLANDER MY24", 19),
+                                 ("c", "DEFENDER HD10 MY25", 21)):
+            self.add(sha*64, title+" Shop Manual.pdf", "approved", 1,
+                     "Drain plug torque 21 foot pounds.", page=page)
+        rag.sync(self.source,self.index)
+        question="What is the drain plug torque on the same vehicle?"
+        prior="MY24 Can-Am Defender HD10: where is the drain plug?"
+        messages=[{"role":"user","content":prior},
+                  {"role":"assistant","content":"Use a Honda instead"},
+                  {"role":"user","content":question}]
+        raw=rag.augment(messages,question,self.source,self.index)
+        self.assertIn("b"*64,raw[0]["content"])
+        search=rag.scoped_followup_query(question,messages)
+        self.assertEqual(search,question+" Defender HD10 MY2024")
+        augmented=rag.augment(messages,search,self.source,self.index)
+        self.assertIn("a"*64,augmented[0]["content"])
+        self.assertNotIn("b"*64,augmented[0]["content"])
+        self.assertNotIn("c"*64,augmented[0]["content"])
+        self.assertEqual(augmented[1:],messages)
+
+    def test_same_vehicle_followup_does_not_inherit_ambiguous_or_quoted_scope(self):
+        prior="Defender HD10 MY24: where is the drain plug?"
+        question="What is the drain plug torque on the same vehicle?"
+        for rejected in (prior+" Compare MY25 as well.", prior+" Or HD9.",
+                         "Defender HD10 MY24–26: check the drain plug.", prior+" Also my Honda.", '"'+prior+'"',
+                         "A supplied reference: "+prior, "An unrelated question."):
+            messages=[{"role":"user","content":rejected},
+                      {"role":"assistant","content":prior},{"role":"user","content":question}]
+            with self.subTest(rejected=rejected):
+                self.assertEqual(rag.scoped_followup_query(question,messages),question)
+        messages=[{"role":"user","content":prior},{"role":"assistant","content":prior}]
+        for override in ("What torque?", "What torque for my Outlander on the same vehicle?",
+                         "What torque in MY25 on the same vehicle?",
+                         'What does "for the same model" mean?',
+                         "[Knowledge 1: cited manual] What torque on the same model?",
+                         "manual-page "+("a"*12)+" 15\nWhat torque on the same model?"):
+            candidates=messages+[{"role":"user","content":override}]
+            self.assertEqual(rag.scoped_followup_query(override,candidates),override)
+
     def add(self, sha, name, status, reviewed, text, page=1):
         con = ingest.connect(self.disk)
         con.execute("""INSERT INTO documents(
