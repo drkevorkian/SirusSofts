@@ -72,6 +72,18 @@ class Compare(unittest.TestCase):
         history=[{"role":"user","content":"Are Defender HD10 manuals for MY22 and MY23 identical?"},{"role":"assistant","content":"No."},{"role":"user","content":q}]
         self.assertEqual(c.request_scope(q,history),("defender","hd10",(2022,2023)))
         self.assertIsNone(c.answer("What is the oil capacity of Defender HD10?",[],self.path))
+    def test_retry_and_page_followup_keep_previous_comparison(self):
+        self.add("2024 Defender HD10 service manual",{193:"identical page text"})
+        self.add("2025 Defender HD10 service manual",{193:"identical page text"})
+        original={"role":"user","content":"Compare Defender HD10 manuals for 2024 and 2025: how many pages are identical?"}
+        history=[original,{"role":"assistant","content":"Comparison result."},{"role":"user","content":"Check again"},{"role":"assistant","content":"Confirmed."},{"role":"user","content":"Please verify that again"}]
+        self.assertIn("1 manual pairs share exact",c.answer("Please verify that again",history,self.path))
+        history[-1]={"role":"user","content":"Page 193"}
+        self.assertIn("exact normalized text match",c.answer("Page 193",history,self.path))
+        history[-2]={"role":"user","content":"What is the oil capacity?"}
+        self.assertIsNone(c.answer("Page 193",history,self.path))
+        self.assertIsNone(c.answer("Check again",[{"role":"user","content":"What's the weather?"},{"role":"assistant","content":"Clear."},{"role":"user","content":"Check again"}],self.path))
+
     def test_unavailable_never_zero(self):
         q="Are Defender HD10 manuals for 2022 and 2023 identical?"
         self.path.unlink()

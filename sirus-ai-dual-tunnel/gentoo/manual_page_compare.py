@@ -45,18 +45,50 @@ def topic(text):
     return "defender" if label=="traxter" else label
 
 
+RETRY = re.compile(r"(?i)^(?:please[ ,]+)?(?:check|verify|confirm|recheck|re-check|double[- ]check|try|run|compare|look)(?:\s+(?:it|that|them|the results?|the comparison|the manuals?|the data))?(?:\s+(?:again|once more|one more time))?[.!?]*$")
+PAGE_RETRY = re.compile(r"(?i)^(?:(?:please\s+)?(?:compare|check|verify)\s+)?(?:pdf\s+)?page\s+(\d{1,5})(?:\s+(?:again|in each|in all manuals))?[.!?]*$")
+SURE = re.compile(r"(?i)^(?:are you sure|is that correct|do it again|really|one more time)[.!?]*$")
+
+
+def comparative(query):
+    return bool(COMPARE.search(query) and CORPUS.search(query) and
+                (not re.search(r"\bsame\b",query,re.I) or
+                 re.search(r"\b(?:identical|duplicate[sd]?|similar|copied|copy|overlap|compare|how many|one page|pages|manuals|files|documents|information)\b",query,re.I)))
+
+
+def retry(query):
+    return bool(RETRY.fullmatch(query.strip()) or PAGE_RETRY.fullmatch(query.strip()) or SURE.fullmatch(query.strip()))
+
+
+def prior_comparison(messages):
+    # Cross only explicit short comparison follow-ups, never unrelated turns.
+    users=[m.get("content","") for m in messages[:-1] if isinstance(m,dict) and m.get("role")=="user"]
+    for previous in reversed(users[-5:]):
+        if not isinstance(previous,str) or len(previous)>16000:break
+        if comparative(previous) and topic(previous):
+            engine=ENGINE.search(previous)
+            if len(set(ENGINE.findall(previous)))>1:return None
+            return (topic(previous),"hd"+engine[1] if engine else "",tuple(sorted(years(previous))))
+        if retry(previous) or (comparative(previous) and not topic(previous)):
+            continue
+        break
+    return None
+
+
 def request_scope(query,messages):
-    """Only explicit comparison questions may enter the private corpus path."""
-    if not isinstance(query,str) or len(query)>16000 or not(COMPARE.search(query) and CORPUS.search(query)):
-        return None
-    if re.search(r"\bsame\b",query,re.I) and not re.search(r"\b(?:identical|duplicate[sd]?|similar|copied|copy|overlap|compare|how many|one page|pages|manuals|files|documents|information)\b",query,re.I):
-        return None
+    """Only explicit comparison questions and clearly linked retries enter this path."""
+    if not isinstance(query,str) or len(query)>16000:return None
+    if retry(query) and not comparative(query):
+        return prior_comparison(messages)
+    if not comparative(query):return None
     platform=topic(query)
     engine=ENGINE.search(query)
     requested=years(query)
-    # Follow-up inherits scope only from the immediately previous user turn.
+    prior=prior_comparison(messages)
     previous=next((m.get("content","") for m in reversed(messages[:-1])
                    if isinstance(m,dict) and m.get("role")=="user"),"")
+    if not platform and prior:
+        return (prior[0], "hd"+engine[1] if engine else prior[1], tuple(sorted(requested)) if requested else prior[2])
     if not platform and topic(previous):
         platform=topic(previous)
         engine=engine or ENGINE.search(previous)
@@ -109,7 +141,7 @@ def standard_family_manual(name):
             and not re.search(r"\b(?:pro|6\s*x\s*6|upnext|wiring|hd\s*\d{1,2}|supplement|suppl)\b",title,re.I))
 
 
-def compare(source,scope):
+def compare(source,scope,requested_page=None):
     platform,engine,requested=scope
     if not platform:
         return "Which vehicle or manual family should I compare? I won't use unrelated manuals to answer a duplicate-page question."
@@ -156,6 +188,17 @@ def compare(source,scope):
         output.extend("- "+name[:170] for name in family)
     if missing:output.append("No matching approved engine or standard-family title for "+", ".join(map(str,missing))+".")
     if uncertain:output.append(f"{len(uncertain)} additional {platform.title()}/Traxter titles do not state the requested engine; excluded rather than assuming fitment.")
+    if requested_page is not None:
+        output.append(f"Specific PDF page {requested_page} comparison (same PDF page number only):")
+        ready=[(name,pages[requested_page]) for name,_,pages,_ in results if requested_page in pages]
+        absent=[name for name,_,pages,_ in results if requested_page not in pages]
+        output.extend("- Page text unavailable: "+name[:170] for name in absent)
+        if len(ready)<2:output.append("Fewer than two extracted pages are available; no equality conclusion.")
+        for (a,ta),(b,tb) in combinations(ready,2):
+            verdict="exact normalized text match" if ta==tb else ("near text match" if near(ta,tb) else "different normalized text")
+            output.append(f"- {a[:170]} vs {b[:170]}: {verdict}")
+        output.append("Image/diagram equality and physical interchangeability were not verified.")
+        return "\n".join(output)
     if len(results)<2:
         output.append("Fewer than two scoped manuals are available for comparison. This is not evidence that zero pages match.")
         return "\n".join(output)
@@ -197,4 +240,8 @@ def compare(source,scope):
 
 def answer(query,messages,source=SOURCE):
     scope=request_scope(query,messages)
-    return None if scope is None else compare(source,scope)
+    if scope is None:return None
+    page=PAGE_RETRY.fullmatch(query.strip())
+    requested_page=int(page[1]) if page else None
+    if requested_page is not None and not 1<=requested_page<=20000:return "Specify a PDF page number between 1 and 20,000."
+    return compare(source,scope,requested_page)
