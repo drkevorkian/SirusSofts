@@ -17,12 +17,16 @@ const helper=s.slice(s.indexOf('function linkifyAnswer('),s.indexOf('function dr
     const e=document.createElement(tag);e.className=cls;e.textContent=' https://untouched.example.com';root.append(e);
    }
    const before=root.textContent;
+   const md=document.createElement('p');md.textContent='[Microsoft Learn](https://learn.microsoft.com/en-us/cpp/) [bad](javascript:alert(1))';
+   document.body.append(md);linkifyAnswer(md);
    linkifyAnswer(root);
    return {links:[...root.querySelectorAll('a[href]')].map(a=>({href:a.href,target:a.target,rel:a.rel})),same:root.textContent===before,
-      untouched:[...root.querySelectorAll('code,.math-inline')].every(e=>!e.querySelector('a'))};
+      untouched:[...root.querySelectorAll('code,.math-inline')].every(e=>!e.querySelector('a')),markdown:{text:md.textContent,links:[...md.querySelectorAll('a')].map(a=>({href:a.href,label:a.textContent}))}};
   });
   assert.equal(result.same,true);assert.equal(result.untouched,true);
   assert.deepEqual(result.links.map(x=>x.href),['https://example.edu/cpp?q=a%2Bb','https://www.w3schools.com/cpp/']);
+  assert.deepEqual(result.markdown.links,[{href:'https://learn.microsoft.com/en-us/cpp/',label:'Microsoft Learn'}]);
+  assert.equal(result.markdown.text,'Microsoft Learn [bad](javascript:alert(1))');
   for(const x of result.links){assert.equal(x.target,'_blank');assert.equal(x.rel,'noopener noreferrer nofollow')}
   console.log('PASS: real Chromium safe clickable source links, text/math/code preserved');
  }finally{await browser.close()}

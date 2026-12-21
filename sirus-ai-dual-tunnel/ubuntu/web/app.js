@@ -72,21 +72,22 @@ function linkifyAnswer(root){
  for(const node of nodes){
   if(!node.parentElement||node.parentElement.closest('a,code,pre,math,.math-inline,.math-display,svg'))continue;
   const text=node.nodeValue||'';
-  const matches=[...text.matchAll(/https?:\/\/[^\s<>"'\u0000-\u001f]+/g)];
+  const matches=[...text.matchAll(/\[([^\]\n]{1,200})\]\((https?:\/\/[^\s<>"'()\u0000-\u001f]+)\)|(https?:\/\/[^\s<>"'\u0000-\u001f]+)/g)];
   if(!matches.length)continue;
   const frag=doc.createDocumentFragment();let offset=0,changed=false;
   for(const match of matches){
-   let value=match[0];
+   const markdown=match[1]!==undefined;
+   let value=markdown?match[2]:match[3];
    // Keep trailing sentence punctuation and unmatched parens as plain text.
-   while(/[.,;!?\]\}]$/.test(value))value=value.slice(0,-1);
-   while(value.endsWith(')')&&(value.match(/\)/g)||[]).length>(value.match(/\(/g)||[]).length)value=value.slice(0,-1);
+   while(!markdown&&/[.,;!?\]\}]$/.test(value))value=value.slice(0,-1);
+   while(!markdown&&value.endsWith(')')&&(value.match(/\)/g)||[]).length>(value.match(/\(/g)||[]).length)value=value.slice(0,-1);
    let parsed;
    try{parsed=new URL(value);}catch(_){continue;}
    if(!['http:','https:'].includes(parsed.protocol)||!parsed.hostname||parsed.username||parsed.password)continue;
    frag.appendChild(doc.createTextNode(text.slice(offset,match.index)));
    const a=doc.createElement('a');
-   a.href=parsed.href;a.textContent=value;a.target='_blank';a.rel='noopener noreferrer nofollow';
-   frag.appendChild(a);offset=match.index+value.length;changed=true;
+   a.href=parsed.href;a.textContent=markdown?match[1]:value;a.target='_blank';a.rel='noopener noreferrer nofollow';
+   frag.appendChild(a);offset=match.index+(markdown?match[0].length:value.length);changed=true;
   }
   if(changed){frag.appendChild(doc.createTextNode(text.slice(offset)));node.replaceWith(frag);}
  }
