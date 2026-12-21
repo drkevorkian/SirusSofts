@@ -597,6 +597,23 @@ def fit_interactive_prompt(url, raw_messages, build, max_tokens=None, *, use_man
                 continue
             remaining = capacity - worker_prompt_tokens(url, candidate) - margin
             if remaining >= reserve:
+                if initially_grounded and remaining >= requested and candidate[-len(history):] == history:
+                    # The first fit discarded earlier turns before compacting
+                    # evidence. Restore only the immediately preceding complete
+                    # turn, using a single optional count and the same evidence.
+                    end = len(raw_messages) - len(history)
+                    start = end - 1
+                    while start >= 0 and raw_messages[start].get('role') == 'assistant':
+                        start -= 1
+                    if 0 <= start < end - 1 and raw_messages[start].get('role') == 'user':
+                        restored = candidate[:-len(history)] + list(raw_messages[start:end]) + history
+                        try:
+                            tokens = worker_prompt_tokens(url, restored)
+                        except RuntimeError:
+                            pass  # Keep the candidate whose fit is already verified.
+                        else:
+                            if capacity - tokens - margin >= requested:
+                                return restored, requested
                 return candidate, min(requested, remaining)
     raise RuntimeError("Question and approved context exceed the local model window; shorten the question or start a new conversation")
 

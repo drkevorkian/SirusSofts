@@ -94,6 +94,72 @@ class BudgetTests(unittest.TestCase):
                 self.assertEqual(con.execute('SELECT state FROM jobs WHERE id=?',(job,)).fetchone()[0],'completed')
                 self.assertIn('test.pdf',con.execute("SELECT content FROM outbox WHERE job_id=? AND type='completed'",(job,)).fetchone()[0])
 
+    @staticmethod
+    def compact_evidence(messages,budget):
+        length=2600 if budget is None else budget//3
+        header=('LOCAL MANUAL RETRIEVAL:\n[M1] fixture.pdf | PDF page 2 | SHA256 '+'a'*64
+                +'\n[BEGIN MANUAL DATA]\n'+'x'*length+'\n[END MANUAL DATA]\n')
+        return [{'role':'system','content':header}]+messages
+
+    def test_compact_manual_restores_at_most_latest_complete_turn(self):
+        older=[{'role':'user','content':'other older question'},
+               {'role':'assistant','content':'other older answer'}]
+        raw=older+self.history
+        prompt,cap=ai.fit_interactive_prompt(ai.AMD,raw,self.compact_evidence,256,use_manuals=True)
+        self.assertEqual(prompt[1:],self.history)
+        self.assertEqual(cap,256)
+        self.assertIn('PDF page 2',prompt[0]['content'])
+        self.assertLessEqual(sum(len(x['content']) for x in prompt)+cap+32,2048)
+        self.assertEqual(raw,older+self.history)
+
+    def test_compact_manual_keeps_safe_fit_when_recent_turn_cannot_be_restored(self):
+        recent=[self.history[0],{'role':'assistant','content':'x'*650},self.user]
+        for raw in (recent,[self.history[0],self.user],[self.history[1],self.user]):
+            with self.subTest(raw=raw):
+                prompt,cap=ai.fit_interactive_prompt(ai.AMD,raw,self.compact_evidence,256,use_manuals=True)
+                self.assertEqual(prompt[1:],[self.user])
+                self.assertEqual(cap,256)
+        checks=[]
+        def measure(url,messages):
+            checks.append(messages)
+            # Only the extra best-effort measurement fails.
+            if messages[-3:] == self.history and len(messages[0]['content']) < 2000:
+                raise RuntimeError("fictional worker count disruption")
+            return sum(len(x['content']) for x in messages)
+        with mock.patch.object(ai,'worker_prompt_tokens',side_effect=measure):
+            prompt,cap=ai.fit_interactive_prompt(ai.AMD,self.history,self.compact_evidence,256,use_manuals=True)
+        self.assertEqual(len([r for r in checks if r[-3:]==self.history and len(r[0]['content'])<2000]),1)
+        self.assertEqual(prompt[1:],[self.user])
+        self.assertEqual(cap,256)
+
+    def test_queue_generates_with_restored_turn_same_evidence_and_output_cap(self):
+        with tempfile.TemporaryDirectory() as d:
+            db=str(Path(d)/'queue.sqlite3')
+            ai.init_db(db)
+            engine=ai.Engine.__new__(ai.Engine)
+            engine.db=db
+            engine.knowledge=None
+            engine.gpu_percent=100
+            engine.gpu_only=True
+            engine.interactive_amd2=False
+            job=engine.enqueue(self.history,'amd',max_tokens=256,use_manuals=True,manual_query='question')
+            def augment(messages,query,**kwargs):
+                return self.compact_evidence(messages,kwargs.get('max_context'))
+            with mock.patch.object(ai,'choose_worker',return_value=('amd',ai.AMD)), (
+                mock.patch.object(ai,'augment_manuals',side_effect=augment)
+            ), mock.patch.object(ai,'chat',return_value='Source [M1].') as model:
+                self.assertTrue(engine.run_one())
+            prompt=model.call_args.args[1]
+            self.assertEqual(prompt[1:],self.history)
+            self.assertEqual(model.call_args.kwargs['max_tokens'],256)
+            trimmed, trimmed_cap = ai.fit_interactive_prompt(
+                ai.AMD,[self.user],self.compact_evidence,256,use_manuals=True)
+            self.assertEqual((prompt[0],256),(trimmed[0],trimmed_cap))
+            with sqlite3.connect(db) as con:
+                self.assertEqual(con.execute("SELECT state FROM jobs WHERE id=?",(job,)).fetchone()[0],"completed")
+                answer=con.execute("SELECT content FROM outbox WHERE job_id=? AND type='completed'",(job,)).fetchone()[0]
+                self.assertIn("fixture.pdf",answer)
+
     def test_manual_budget_preserves_full_heading_and_data_delimiters(self):
         refs=[{'filename':'manual.pdf','page':1,'sha256':'a'*64,'text':'x '*2000},
               {'filename':'second.pdf','page':2,'sha256':'b'*64,'text':'y '*2000}]
