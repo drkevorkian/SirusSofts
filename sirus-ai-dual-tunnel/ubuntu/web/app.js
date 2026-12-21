@@ -158,10 +158,17 @@ function showRename(id){
  $('renameDialog').showModal();
  $('renameInput').focus();$('renameInput').select();
 }
+let conversationListRequest=0;
 async function refreshConversations(){
  if(s.role==='guest')return;
- s.convs=(await api('/conversations')).conversations||[];
- if(s.deletedView)s.deleted=(await api('/conversations/deleted')).conversations||[];
+ const view=chatView(),request=++conversationListRequest,deleted=s.deletedView;
+ const current=()=>request===conversationListRequest&&sameChat(view)&&s.deletedView===deleted;
+ const conversations=(await api('/conversations')).conversations||[];
+ if(!current())return;
+ const removed=deleted?(await api('/conversations/deleted')).conversations||[]:null;
+ if(!current())return;
+ s.convs=conversations;
+ if(deleted)s.deleted=removed;
  nav();
 }
 async function openConversation(id){
@@ -632,7 +639,7 @@ async function watchJob(job,conversation){
     }
     if(!finishWatching(job))return;
     draw();status('Completed on '+(info.worker||'local worker'));
-    if(s.role!=='guest')try{await refreshConversations();}catch(_){}
+    if(s.role!=='guest')void refreshConversations().catch(()=>{});
     try{await loadState();}catch(_){}
     return;
    }
@@ -705,8 +712,8 @@ async function send(event){
  s.msgs.push({role:'user',content:text});
  if(field.value===draft){field.value='';field.style.height='';}
  panel('messages');draw();
- // Update the sidebar title after the message is stored, not after inference.
- if(s.role!=='guest')try{await refreshConversations();}catch(_){}
+ // The accepted job must be watched even when the sidebar request stalls.
+ if(s.role!=='guest')void refreshConversations().catch(()=>{});
  await watchJob(result.job_id,conversation);
 }
 $('composer').onsubmit=send;

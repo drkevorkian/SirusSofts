@@ -25,6 +25,7 @@ async function browser(storage=new Map()){
   }
  });
  vm.runInContext(source,scope);await tick();
+ vm.runInContext('globalThis.realSidebar=refreshConversations',scope);
  vm.runInContext(`s.role='admin';s.username='operator';
   draw=()=>{};inventory=()=>{};renderAttachments=()=>{};
   nav=()=>{};refreshConversations=async()=>{};loadState=async()=>{};`,scope);
@@ -92,6 +93,29 @@ function http(status){return Object.assign(Error('fixture transport'),{status});
   next({state:'completed',worker:'windows'});await watching;
   assert.equal(b.element('progress').textContent,'Completed on windows');
  }
+ const sidebar=await prepare(),deferred=[];
+ sidebar.eval('refreshConversations=realSidebar');
+ sidebar.route(async(p,m)=>{
+  if(p==='/jobs'&&m==='POST')return {job_id:job};
+  if(p==='/jobs/'+job)return {state:'completed',worker:'windows'};
+  if(p==='/conversations/'+conv)return {messages:[{role:'assistant',content:'Verified answer.'}]};
+  if(p==='/conversations')return new Promise(resolve=>deferred.push(resolve));
+  throw Error('unexpected fixture route '+p);
+ });
+ const submission=sidebar.eval('send({preventDefault(){}})');
+ await until(()=>sidebar.element('progress').textContent==='Completed on windows');
+ await submission;
+ assert.equal(sidebar.eval('s.msgs[0].content'),'Verified answer.');
+ assert.equal(deferred.length,2);
+ deferred[1]({conversations:[{title:'Fresh list'}]});await tick();
+ deferred[0]({conversations:[{title:'Superseded list'}]});await tick();
+ assert.equal(sidebar.eval('s.convs[0].title'),'Fresh list');
+ const oldAccount=sidebar.eval('refreshConversations()');
+ await until(()=>deferred.length===3);
+ sidebar.eval("s.username='different-account';s.convs=[]");
+ deferred[2]({conversations:[{title:'Private old list'}]});await oldAccount;
+ assert.equal(sidebar.eval('s.convs.length'),0);
+
  const edited=await prepare();
  const receipt=new Promise(r=>{edited.resolveReceipt=r;});
  edited.route(async(p,m)=>{
