@@ -77,7 +77,7 @@ class GoogleSearchTests(unittest.TestCase):
                  mock.patch.object(ai, 'choose_worker', return_value=('amd', ai.AMD)), \
                  mock.patch.object(ai, 'worker_context_size', return_value=2048), \
                  mock.patch.object(ai, 'worker_prompt_tokens', return_value=600), \
-                 mock.patch.object(ai, 'chat', return_value='Evidence [W1].') as chat, \
+                 mock.patch.object(ai, 'chat', return_value='Evidence [W1]. [Book](https://www.amazon.com/dp/fake)') as chat, \
                  mock.patch.object(ai, 'augment_manuals') as manuals:
                 self.assertTrue(eng.run_one())
             query.assert_called_once_with('public solar research', db)
@@ -92,6 +92,8 @@ class GoogleSearchTests(unittest.TestCase):
                 answer = con.execute("SELECT content FROM outbox WHERE job_id=? AND type='completed'", (job,)).fetchone()[0]
                 self.assertIn('https://example.com/test', answer)
                 self.assertIn('pages not fetched', answer)
+                self.assertNotIn('amazon.com',answer)
+                self.assertIn('[unverified link omitted]',answer)
 
 
 if __name__ == '__main__':

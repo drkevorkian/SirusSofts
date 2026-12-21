@@ -79,3 +79,19 @@ organic/ad cards, saved outbound links, explicit organic JSON approval,
 academic priority, retained commercial sources, repeat import, local query,
 literal C++ filtering and no-network marker tests. Native Google page
 variation and deployed input-service acceptance remain separate.
+
+## Query intent and sourced links
+
+Informational questions such as "how to program C++" do not return Amazon
+retail URLs or clearly book-centric catalog/edition results. They remain in
+the local index, and are eligible for explicit product or book searches.
+For example, "how to program C++ books" permits relevant book results and
+prioritizes captured Amazon retail results when available. Never fabricate
+an Amazon listing if none was captured. Domain classification is based on
+exact retail domains, not the presence of the word Amazon in arbitrary
+URLs. Legitimate instructional PDFs and other public commercial resources
+remain eligible. Filtering happens before the top-result limit, so an
+irrelevant marketplace result cannot crowd out a tutorial. The local
+model's explicit-search answer cannot emit clickable URLs outside the
+exact selected evidence URLs; unverified links are omitted. Ordinary
+non-search conversations keep their existing behavior.

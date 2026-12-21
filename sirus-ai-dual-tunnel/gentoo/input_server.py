@@ -1104,7 +1104,7 @@ class Engine:
         worker = ''
         try:
             original_messages=json.loads(raw_messages)
-            from live_web_search import explicit_query, search as google_search, prompt as web_prompt, source_manifest
+            from live_web_search import explicit_query, search as google_search, prompt as web_prompt, source_manifest, ground_explicit_search_answer
             google_query = explicit_query(original_messages)
             web_sources = None
             if google_query is not None:
@@ -1211,7 +1211,7 @@ class Engine:
             answer = guard_manual_answer(answer, prompt_messages)
             answer = include_source_manifest(answer, prompt_messages)
             if web_sources is not None:
-                answer += source_manifest(web_sources)
+                answer = ground_explicit_search_answer(answer, web_sources) + source_manifest(web_sources)
             if length_capped:
                 # Completion is a transport sentinel, not a claim that the
                 # model fully answered. Put this before any streamed fragments.

@@ -221,11 +221,28 @@ def search(query, path=INDEX, limit=3):
     match=(' OR ' if special else ' AND ').join('"'+term+'"' for term in words)
     try:
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=3)) as con:
-            rows=con.execute("SELECT r.url,r.title,r.snippet,r.day FROM result_fts JOIN results r ON r.id=result_fts.rowid WHERE result_fts MATCH ? AND (? IS NULL OR instr(lower(r.title || ' ' || r.snippet),?)>0) ORDER BY r.tier,bm25(result_fts),r.day DESC,r.url LIMIT ?",(match,special,special,limit)).fetchall()
+            # Apply query-intent filtering before selecting the final top N:
+            # filtered books/marketplace hits must not crowd out good tutorials.
+            # Bound the index itself at import, then iterate relevant results
+            # in ranked order until the requested number of permitted hits.
+            from live_web_search import permits_result,product_intent,amazon_retail,book_listing
+            shopping=product_intent(query)
+            books=shopping and bool(re.search(r"\b(?:books?|textbooks?)\b",query,re.I))
+            retail=[]; preferred=[]; other=[]
+            for url,title,snippet,day in con.execute("SELECT r.url,r.title,r.snippet,r.day FROM result_fts JOIN results r ON r.id=result_fts.rowid WHERE result_fts MATCH ? AND (? IS NULL OR instr(lower(r.title || ' ' || r.snippet),?)>0) ORDER BY r.tier,bm25(result_fts),r.day DESC,r.url",(match,special,special)):
+                row={'url':url,'title':title,'snippet':snippet,'imported_day':day}
+                if _link(url)!=url or not permits_result(query,row):
+                    continue
+                if shopping and amazon_retail(url):
+                    if len(retail)<limit:retail.append(row)
+                elif not books or book_listing(row):
+                    if len(preferred)<limit:preferred.append(row)
+                elif len(other)<limit:
+                    other.append(row)
+                if (not shopping and len(preferred)>=limit) or len(retail)>=limit:break
     except sqlite3.Error as e:
         raise RuntimeError('Local Google-result index unavailable') from e
-    return [{'url':url,'title':title,'snippet':snippet,'imported_day':day}
-            for url,title,snippet,day in rows if _link(url)==url]
+    return (retail+preferred+other)[:limit]
 
 
 def main():
