@@ -65,7 +65,11 @@ verify)
     need lspci
     info=$(lspci -nnk -d 10de:1c02)
     grep -q 'Kernel driver in use: nvidia$' <<< "$info" || die 'The GTX 1060 has not bound to NVIDIA yet. Keep the X11 fallback.'
-    [ "$(cat /sys/module/nvidia_drm/parameters/modeset 2>/dev/null || true)" = Y ] || die 'NVIDIA DRM modeset is not enabled; do not retry Wayland yet.'
+    modeset=/sys/module/nvidia_drm/parameters/modeset
+    [ -e "$modeset" ] || die 'NVIDIA DRM module or its modeset parameter is not present.'
+    [ -r "$modeset" ] || die 'NVIDIA DRM modeset is unreadable as this user. Check with: sudo cat /sys/module/nvidia_drm/parameters/modeset'
+    read -r mode < "$modeset" || die 'Could not read NVIDIA DRM modeset.'
+    [ "$mode" = Y ] || die 'NVIDIA DRM modeset is not enabled; do not retry Wayland yet.'
     need nvidia-smi
     nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
     printf 'Current session: %s. Wayland can be tested separately at login; X11 remains available.\n' "${XDG_SESSION_TYPE:-unknown}"
