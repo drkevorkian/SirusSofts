@@ -1078,7 +1078,12 @@ class Engine:
         worker = ''
         try:
             original_messages=json.loads(raw_messages)
-            calculation = explicit_answer(original_messages)
+            calculation = None
+            if use_manuals:
+                from manual_page_compare import answer as compare_approved_pages
+                calculation = compare_approved_pages(manual_query, original_messages)
+            if calculation is None:
+                calculation = explicit_answer(original_messages)
             if calculation is not None:
                 with db_connect(self.db) as con:
                     con.execute('BEGIN IMMEDIATE')
