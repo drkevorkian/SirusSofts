@@ -21,6 +21,16 @@ class Tests(unittest.TestCase):
             self.assertNotIn(removed,change)
         self.assertIn('command_user="sirusai:sirusai"',change)
 
+    def test_native_taskset_source_and_cpu_affinity_are_preserved(self):
+        actual=ORIGINAL.replace('command="/usr/bin/python3"','command="/usr/sbin/taskset"').replace(
+            "/opt/sirus-ai-dual/gentoo/input_server.py",
+            "-c 2-15 /usr/bin/python3 -B /opt/sirus-ai-dual/windows-manuals-117c359.kBRlNw/sirus-ai-dual-tunnel/gentoo/input_server.py")
+        candidate=m.router_candidate(actual)
+        self.assertIn("-c 2-15 /usr/bin/python3 -B /opt/sirus-ai-dual/windows-manuals-117c359.kBRlNw/",candidate)
+        source=m.router_tokens(candidate)[4]
+        self.assertEqual(source.parent.name,"gentoo")
+        self.assertNotIn("--mac-chat-only",candidate)
+
     def test_router_refuses_broken_or_unexpected_state(self):
         for original in (ORIGINAL.replace("--mac-chat-only",""),ORIGINAL.replace("/var/lib/sirus-ai-dual/input.sqlite3","/var/lib/unrelated.sqlite3"),
                          ORIGINAL.replace("/run/ready","$(malicious)"),ORIGINAL.replace("/opt/sirus-ai-dual/gentoo/input_server.py","/tmp/input_server.py")):

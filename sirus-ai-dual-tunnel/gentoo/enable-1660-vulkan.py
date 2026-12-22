@@ -29,14 +29,19 @@ WORKER=Path("/etc/init.d/sirus-ai-nvidia")
 LAUNCH=Path("/usr/local/libexec/sirus-ai-1660-vulkan.py")
 WINDOWS_VALUE_OPTIONS={"--windows-chat-key-file","--windows-chat-cert","--windows-chat-ready-file"}
 DROP_FLAGS={"--mac-chat-only","--windows-approved-manuals","--interactive-amd2","--chat-only"}
-ROUTED_ARGS=re.compile(r"^[A-Za-z0-9_./:=+-]+$")
+ROUTED_ARGS=re.compile(r"^[A-Za-z0-9_./:=+,-]+$")
+KNOWN_INPUTS={
+    "/opt/sirus-ai-dual/gentoo/input_server.py",
+    "/opt/sirus-ai-dual/windows-manuals-117c359.kBRlNw/sirus-ai-dual-tunnel/gentoo/input_server.py",
+}
+PYTHON=re.compile(r"^(/usr/bin/python3(?:\.\d+)?|/usr/lib/python-exec/python3\.\d+/python3)$")
 
 
 def fail(message):
     raise RuntimeError(message)
 
 
-def router_candidate(original):
+def router_tokens(original):
     lines=original.splitlines(keepends=True)
     positions=[i for i,line in enumerate(lines) if line.startswith("command_args=")]
     if len(positions)!=1:
@@ -46,14 +51,26 @@ def router_candidate(original):
     if not raw.startswith('command_args="') or not raw.endswith('"'):
         fail("Input service has an unsupported command_args form.")
     tokens=shlex.split(raw[len('command_args="'):-1])
-    if not tokens or tokens[0]!="/opt/sirus-ai-dual/gentoo/input_server.py":
+    matches=[(i,x) for i,x in enumerate(tokens) if x in KNOWN_INPUTS]
+    if len(matches)!=1:
         fail("Unexpected input server path.")
+    source_pos,source=matches[0]
+    prefix=tokens[:source_pos]
+    if prefix:
+        if (len(prefix)<3 or prefix[0]!="-c" or not re.fullmatch(r"[0-9,-]+",prefix[1])
+                or not PYTHON.fullmatch(prefix[2]) or any(x not in ("-B","-I","-u","-s","-E") for x in prefix[3:])):
+            fail("Unexpected input CPU affinity or Python launcher.")
     if any(not ROUTED_ARGS.fullmatch(x) for x in tokens):
         fail("Input service contains unsupported shell syntax.")
+    return lines,index,tokens,source_pos,Path(source)
+
+
+def router_candidate(original):
+    lines,index,tokens,source_pos,source=router_tokens(original)
     if "--chat-only" not in tokens or "--mac-chat-only" not in tokens:
         fail("Expected existing Mac-only chat router; no changes made.")
-    result=[]
-    i=0
+    result=tokens[:source_pos+1]
+    i=source_pos+1
     while i<len(tokens):
         flag=tokens[i]
         if flag in WINDOWS_VALUE_OPTIONS:
@@ -230,7 +247,8 @@ def install():
 def research():
     if os.geteuid()==0 or pwd.getpwuid(os.geteuid()).pw_name!="sirusai":
         fail("Research control must run as the dedicated sirusai account.")
-    root=Path("/opt/sirus-ai-dual/gentoo")
+    _,_,_,_,source=router_tokens(ROUTER.read_text())
+    root=source.parent
     config=root/"continuous_research.py"
     if not config.is_file():
         fail("Installed continuous research module is missing.")
