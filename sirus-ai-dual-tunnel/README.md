@@ -38,6 +38,15 @@ Both SSH connections **originate on Gentoo** because it is behind NAT/Starlink. 
 
 Each tunnel has `ServerAliveInterval=15`, `ServerAliveCountMax=3`, `ExitOnForwardFailure=yes`, bounded reconnect backoff (up to 60s), and OpenRC supervision with `respawn_period=30`. A signed output heartbeat travels across the actual OUTPUT tunnel every 15 seconds and the frontend reports it offline if no heartbeat is received for 40 seconds. The Ubuntu output receiver itself is supervised by systemd. Gentoo persists each job and undelivered result in SQLite and retries delivery until the receiving gateway acknowledges it. **No tunnel can stay physically open during a power/network outage**; the goal is automatic recovery and no loss of completed results, not impossible zero-interruption guarantees.
 
+Output delivery accepts an identical replay of a retained job/sequence as a
+normal acknowledgement. A differing kind, content or worker returns HTTP 409
+without changing the original event or acknowledging the sender's pending row.
+The sender also verifies that its selected local event is still the same when
+recording the acknowledgement. A conflict is degraded delivery, not job failure
+or permission to discard history; inspect both retained records privately before
+recovery. Upgrade and verify the receiver first, then the separately reviewed
+sender, when approved; the successful acknowledgement format is unchanged.
+
 ### Important limitations
 
 - **Not publicly accessible until installed and tested**. A created frontend is not a live production deployment.

@@ -2,11 +2,13 @@
 from contextlib import contextmanager
 from email.message import Message
 from io import BytesIO
+import importlib.util
 import json
 from pathlib import Path
 import sqlite3
 import sys
 import threading
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -144,6 +146,41 @@ class DispatcherTests(unittest.TestCase):
                          .fetchone(), (0,))
         with patch.object(ai.LOCAL_OPENER, 'open', side_effect=self.receiving):
             self.assertEqual(self.engine._dispatch_once(), ('idle', False))
+
+    def test_real_gateway_conflict_retains_backlog_and_stored_original(self):
+        spec=importlib.util.spec_from_file_location('fixture_gateway',Path(__file__).resolve().parents[1]/'ubuntu/gateway.py')
+        gateway=importlib.util.module_from_spec(spec);spec.loader.exec_module(gateway)
+        job='a'*32
+        ai.add_event(self.db,job,3,'completed','new draft','nvidia')
+        with TemporaryDirectory() as directory,gateway.GatewayServer(('127.0.0.1',0),gateway.Handler) as server:
+            server.db=Path(directory)/'gateway.sqlite3';server.secret=self.engine.secret
+            gateway.init_db(server.db)
+            with gateway.connect(server.db) as db:
+                db.execute('INSERT INTO events VALUES(?,?,?,?,?,?)',(job,3,'completed','retained draft','nvidia',1))
+            thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+            try:
+                with patch.object(ai,'OUT',f'http://127.0.0.1:{server.server_port}/internal/push'):
+                    self.assertEqual(self.engine._dispatch_once(),('delivery_unavailable',True))
+                    self.assertEqual(self.db.execute('SELECT acked FROM outbox WHERE job_id=?',(job,)).fetchone(),(0,))
+                    with gateway.connect(server.db) as db:
+                        self.assertEqual(db.execute('SELECT kind,content,worker,created_at FROM events WHERE job_id=?',(job,)).fetchone(),('completed','retained draft','nvidia',1))
+                    # A separately selected identical replay still settles an acknowledgement.
+                    self.db.execute('UPDATE outbox SET content=? WHERE job_id=?',('retained draft',job))
+                    self.assertEqual(self.engine._dispatch_once(),('idle',False))
+                    self.assertEqual(self.db.execute('SELECT acked FROM outbox WHERE job_id=?',(job,)).fetchone(),(1,))
+            finally:
+                server.shutdown();thread.join(timeout=2)
+
+    def test_ack_does_not_mark_a_changed_local_event_delivered(self):
+        self.add('job',1);self.sent=[]
+        @contextmanager
+        def changed(request,*,timeout):
+            with self.receiving(request,timeout=timeout) as response:
+                self.db.execute("UPDATE outbox SET content='changed fixture' WHERE job_id='job'")
+                yield response
+        with patch.object(ai.LOCAL_OPENER,'open',side_effect=changed):
+            self.assertEqual(self.engine._dispatch_once(),('delivery_unavailable',True))
+        self.assertEqual(self.db.execute("SELECT acked,content FROM outbox WHERE job_id='job'").fetchone(),(0,'changed fixture'))
 
     def test_http_200_does_not_ack_until_gateway_confirms_storage(self):
         self.add('job', 1)

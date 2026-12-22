@@ -141,6 +141,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with connect(self.server.db) as db:
                 db.execute('INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?)',
                            (job, seq, kind, content, worker, time.time()))
+                retained = db.execute('SELECT kind,content,worker FROM events WHERE job_id=? AND seq=?',
+                                      (job, seq)).fetchone()
+                # Within the same write transaction, a replay is successful
+                # only when the already-retained event is exactly identical.
+                # Keep the first durable event, never echo either payload.
+                identical = retained == (kind, content, worker)
+            if not identical:
+                return self.json(409, {'error': 'Conflicting event receipt'})
             self.json(200, {'ok': True})
         except (ValueError, KeyError, TypeError, sqlite3.Error) as e:
             self.json(400, {'error': str(e)[:100]})

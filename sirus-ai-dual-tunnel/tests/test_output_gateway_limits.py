@@ -82,6 +82,13 @@ class OutputLimitsTests(unittest.TestCase):
                 push(2, 'started', 'mac')
                 push(3, 'completed', 'mac', 'Synthetic reply')
                 push(3, 'completed', 'mac', 'Synthetic reply')
+                for kind, worker, content in (('completed','mac','Different reply'),
+                                               ('completed','nvidia','Synthetic reply'),
+                                               ('error','mac','Synthetic reply')):
+                    with self.assertRaises(HTTPError) as conflict:
+                        push(3, kind, worker, content)
+                    self.assertEqual(conflict.exception.code,409)
+                    self.assertNotIn(b'Synthetic reply',conflict.exception.read())
                 with urlopen(base + '/api/out/snapshot/' + self.job + '?after=1',
                              timeout=2) as response:
                     events = json.load(response)['events']

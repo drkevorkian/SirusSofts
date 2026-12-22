@@ -1281,13 +1281,18 @@ class Engine:
 
         try:
             with db_connect(self.db) as con:
-                con.execute('UPDATE outbox SET acked=1 WHERE job_id=? AND seq=?',
-                            (job_id, seq))
+                acknowledged = con.execute('''UPDATE outbox SET acked=1
+                    WHERE job_id=? AND seq=? AND type=? AND content=? AND worker=?''',
+                    (job_id, seq, kind, content, worker))
+                if acknowledged.rowcount != 1:
+                    # A retained response must not certify a different local
+                    # event selected after the request was sent.
+                    return 'delivery_unavailable', True
                 pending = con.execute('''SELECT 1 FROM outbox INDEXED BY
                     outbox_fifo_pending WHERE acked=0 LIMIT 1''').fetchone() is not None
         except (sqlite3.Error, OSError):
             # A failed local ACK can result in redelivery. The receiver
-            # deduplicates (job_id, seq); never drop the event locally.
+            # accepts identical (job_id, seq) replays; never drop the event locally.
             return 'database_unavailable', None
         return ('draining' if pending else 'idle'), pending
 
