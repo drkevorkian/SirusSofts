@@ -440,3 +440,5 @@ cycle resumes with its prior completed passes and a new lease token.
 A stopped or disabled queue waits for explicit enable/resume. Completed,
 failed, cancelled and closed-cycle jobs are not revived, and older lease
 tokens cannot publish results.
+
+Inventory scan failures expose only a bounded diagnostic: SQLite busy/locked, schema mismatch, storage/open/read-only/I/O or invalid database, or a generic category. Raw SQL messages and source paths are not returned. A transient SQLite lock is retried after five minutes while continuous research is running; other failures retain the hourly automatic interval. Paused, stopped and disabled modes do not automatically retry; explicit one-shot scans are unchanged. Existing queued research, leases and earlier committed results are not reset by a scan warning.

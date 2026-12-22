@@ -40,6 +40,70 @@ class ContinuousResearchTests(unittest.TestCase):
             """)
         self.research=ContinuousResearch(self.db,self.pdf,self.base/"index.sqlite3")
 
+    def test_inventory_busy_warning_retries_only_while_running(self):
+        from contextlib import closing
+        self.add_doc()
+        self.research.inventory()
+        self.research.control("enable")
+        lease=self.research.claim(worker="nvidia",model_id="sirussofts-coder")
+        self.assertIsNotNone(lease)
+        now=1800000000
+        def fast_source(source,index):
+            db=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=0)
+            db.row_factory=sqlite3.Row
+            db.execute("PRAGMA query_only=ON")
+            return db
+        with closing(sqlite3.connect(self.pdf,isolation_level=None)) as blocker, \
+             patch("continuous_research._manual_connection",side_effect=fast_source):
+            blocker.execute("BEGIN EXCLUSIVE")
+            with patch("continuous_research.time.time",return_value=now):
+                self.assertTrue(self.research.scan_if_due())
+                cfg=self.research.status()["config"]
+            blocker.rollback()
+            self.assertIn("busy/locked",cfg["scan_error"])
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT state,token FROM cr_jobs WHERE id=?",(lease["id"],)).fetchone(),
+                             ("leased",lease["token"]))
+        with patch("continuous_research.time.time",return_value=now+299):
+            self.assertFalse(self.research.scan_if_due())
+        self.research.control("pause")
+        with patch("continuous_research.time.time",return_value=now+300):
+            self.assertFalse(self.research.scan_if_due())
+        self.research.control("resume")
+        with patch("continuous_research.time.time",return_value=now+301):
+            self.assertTrue(self.research.scan_if_due())
+        self.assertEqual(self.research.status()["config"]["scan_error"],"")
+        # Retry a transient category automatically when running, not every poll.
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE cr_config SET scan_error=?,last_inventory=?,scan_requested=0 WHERE id=1",
+                       (cfg["scan_error"],now+301))
+        with patch("continuous_research.time.time",return_value=now+600):
+            self.assertFalse(self.research.scan_if_due())
+        with patch("continuous_research.time.time",return_value=now+601):
+            self.assertTrue(self.research.scan_if_due())
+        self.assertEqual(self.research.status()["config"]["scan_error"],"")
+
+    def test_inventory_schema_warning_never_discloses_sql_detail_or_fast_retries(self):
+        self.add_doc()
+        self.research.inventory()
+        self.research.control("enable")
+        with sqlite3.connect(self.pdf) as db:
+            db.execute("ALTER TABLE documents RENAME TO private_fixture_name")
+        now=1800000000
+        with patch("continuous_research.time.time",return_value=now):
+            self.assertTrue(self.research.scan_if_due())
+        cfg=self.research.status()["config"]
+        self.assertIn("schema",cfg["scan_error"])
+        self.assertNotIn("documents",cfg["scan_error"])
+        self.assertNotIn("private_fixture_name",cfg["scan_error"])
+        with patch("continuous_research.time.time",return_value=now+300):
+            self.assertFalse(self.research.scan_if_due())
+        with sqlite3.connect(self.pdf) as db:
+            db.execute("ALTER TABLE private_fixture_name RENAME TO documents")
+        with patch("continuous_research.time.time",return_value=now+3600):
+            self.assertTrue(self.research.scan_if_due())
+        self.assertEqual(self.research.status()["config"]["scan_error"],"")
+
     def test_new_research_defaults_to_nvidia_without_overriding_admin_choice(self):
         init_schema(self.db)
         with sqlite3.connect(self.db) as db:

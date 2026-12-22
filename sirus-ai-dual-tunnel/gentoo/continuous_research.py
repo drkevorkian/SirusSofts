@@ -26,6 +26,30 @@ CHUNK = 7000
 LEASE_SECONDS = 240
 MAX_ATTEMPTS = 5
 DEFAULT_MODEL = "sirussofts-coder"
+INVENTORY_INTERVAL = 3600
+INVENTORY_BUSY_RETRY = 300
+INVENTORY_BUSY = "SQLite busy/locked; retry in 5 minutes while running"
+
+
+def inventory_failure_reason(exc):
+    """Bounded operator diagnostic; never return SQL, paths, or raw exceptions."""
+    if isinstance(exc, sqlite3.Error):
+        code=getattr(exc,"sqlite_errorcode",None)
+        primary=code & 0xff if type(code) is int else None
+        if primary in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):
+            return INVENTORY_BUSY
+        if primary==sqlite3.SQLITE_SCHEMA or (
+                primary==sqlite3.SQLITE_ERROR and str(exc).lower().startswith(
+                    ("no such table:","no such column:"))):
+            return "SQLite inventory schema mismatch"
+        labels={sqlite3.SQLITE_CANTOPEN:"SQLite inventory database unavailable",
+                sqlite3.SQLITE_READONLY:"SQLite inventory write unavailable",
+                sqlite3.SQLITE_IOERR:"SQLite inventory I/O unavailable",
+                sqlite3.SQLITE_FULL:"SQLite inventory storage full",
+                sqlite3.SQLITE_CORRUPT:"SQLite inventory database invalid",
+                sqlite3.SQLITE_NOTADB:"SQLite inventory database invalid"}
+        return labels.get(primary,"SQLite inventory operation failed")
+    return type(exc).__name__
 
 
 def digest(value):
@@ -759,12 +783,13 @@ class ContinuousResearch:
 
     def scan_if_due(self):
         """Refresh automatically while enabled, or after a one-shot admin scan."""
-        now=time.time()
         with connect(self.db_path) as db:
             db.execute("BEGIN IMMEDIATE")
+            now=time.time()
             cfg=db.execute("SELECT * FROM cr_config WHERE id=1").fetchone()
+            interval=INVENTORY_BUSY_RETRY if cfg["scan_error"]==INVENTORY_BUSY else INVENTORY_INTERVAL
             due=bool(cfg["scan_requested"]) or (
-                cfg["mode"]=="running" and now-cfg["last_inventory"]>=3600)
+                cfg["mode"]=="running" and now-cfg["last_inventory"]>=interval)
             if not due:
                 return False
             # Record an attempt even on failure to avoid an unhealthy tight loop.
@@ -774,7 +799,7 @@ class ContinuousResearch:
         except (OSError,sqlite3.Error,RuntimeError,ValueError) as exc:
             with connect(self.db_path) as db:
                 db.execute("UPDATE cr_config SET scan_error=? WHERE id=1",
-                           (type(exc).__name__,))
+                           (inventory_failure_reason(exc),))
         else:
             with connect(self.db_path) as db:
                 db.execute("UPDATE cr_config SET scan_error='' WHERE id=1")
