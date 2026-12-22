@@ -21,21 +21,26 @@ HOSTS=Path("/etc/sirus-ai-dual/research-relay-known_hosts")
 SERVICE=Path("/etc/init.d/sirus-ai-research-tunnel")
 OLD_HASH="c3b0cbb2f5c904299a95f4f3777a4acb69fa01bc3aa00a1fdfe3fdcdafbafa3e"
 NEW_HASH="ed1f003f716d10bb8b7cb4fdf8b3dfc9d4e79b7cef25ed9421f789f5fb8ae80b"
+# Reviewed exact native source includes previous Google and OS-label patches.
+NATIVE_HASH="2595ce5adfd850a3325a04127651561d0b9f22e7ebecece469a143ec91d80e89"
+NATIVE_PATCHED_HASH="36109b7e1390bbfc65fe9072276b5c9104450aea71abc3d688f9b552e5a45918"
 EDITS=[["class Handler(http.server.BaseHTTPRequestHandler):","class Handler(http.server.BaseHTTPRequestHandler):\n    private_research_admin = False",1],["        # This listener is reachable through the public application transport.\n        if self.path in ADMIN_ROUTES:\n            return self.respond(403, {'error': 'Private administration required'})","        # Only the distinct, opt-in private listener accepts signed admin routes.\n        if self.private_research_admin and self.path not in ADMIN_ROUTES:\n            return self.respond(404, {'error': 'Not found'})\n        if self.path in ADMIN_ROUTES and not self.private_research_admin:\n            return self.respond(403, {'error': 'Private administration required'})",2],["\ndef manual_index_loop(stop, index=None):","\nclass PrivateResearchAdminHandler(Handler):\n    private_research_admin = True\n\n\nclass PrivateResearchAdminServer(http.server.ThreadingHTTPServer):\n    def get_request(self):\n        sock, address = super().get_request()\n        sock.settimeout(5)\n        return sock, address\n\n\ndef manual_index_loop(stop, index=None):",1],["    ap.add_argument('--port', type=int, default=18082)","    ap.add_argument('--port', type=int, default=18082)\n    ap.add_argument('--research-admin-port', type=int, default=None,\n                    help='Opt-in dedicated loopback-only signed research administration listener')",1],["    args = ap.parse_args()\n","    args = ap.parse_args()\n    if args.research_admin_port is not None and (not 1024 <= args.research_admin_port <= 65535\n            or args.research_admin_port == args.port):\n        ap.error('Research admin requires a distinct unprivileged loopback port')\n",1],["    server = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)\n    server.engine = engine\n    print('Sirus AI INPUT listening on 127.0.0.1:%s' % args.port, flush=True)\n    try:\n        server.serve_forever(poll_interval=0.5)\n    finally:\n        engine.stop.set()\n","    server = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)\n    server.engine = engine\n    admin_server = None\n    admin_thread = None\n    try:\n        if args.research_admin_port is not None:\n            try:\n                admin_server = PrivateResearchAdminServer(\n                    ('127.0.0.1', args.research_admin_port), PrivateResearchAdminHandler)\n            except OSError:\n                print('Private research admin listener unavailable; public chat remains active',\n                      file=sys.stderr, flush=True)\n            else:\n                admin_server.engine = engine\n                admin_thread = threading.Thread(target=admin_server.serve_forever, daemon=True)\n                admin_thread.start()\n                print('Private signed research admin listening on loopback', flush=True)\n        print('Sirus AI INPUT listening on 127.0.0.1:%s' % args.port, flush=True)\n        server.serve_forever(poll_interval=0.5)\n    finally:\n        engine.stop.set()\n        if admin_server is not None:\n            if admin_thread is not None and admin_thread.is_alive():\n                admin_server.shutdown()\n                admin_thread.join(timeout=2)\n            admin_server.server_close()\n        server.server_close()\n",1]]
 
 def digest(b):
     return hashlib.sha256(b).hexdigest()
 
 def patch_source(data):
-    if digest(data)!=OLD_HASH:
-        raise ValueError("Installed router differs from the reviewed 117c359 source: "+digest(data))
+    original_hash=digest(data)
+    expected={OLD_HASH:NEW_HASH,NATIVE_HASH:NATIVE_PATCHED_HASH}.get(original_hash)
+    if expected is None:
+        raise ValueError("Installed router differs from reviewed sources: "+original_hash)
     text=data.decode("utf-8")
     for old,new,count in EDITS:
         if text.count(old)!=count:
             raise ValueError("Unknown router layout")
         text=text.replace(old,new)
     result=text.encode("utf-8")
-    if digest(result)!=NEW_HASH:
+    if digest(result)!=expected:
         raise ValueError("Unexpected patched router digest")
     compile(text,str(SOURCE),"exec")
     return result
@@ -59,9 +64,10 @@ def patch_launcher(text):
     lines[i]=raw[:-1]+' --research-admin-port 18089"\n'
     return "".join(lines)
 
-def trusted_regular(path):
+def trusted_regular(path, *, reviewed_root_group=False):
     info=path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022:
+    mask=0o002 if reviewed_root_group and info.st_gid==0 else 0o022
+    if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&mask:
         raise ValueError("Untrusted source/config file: "+str(path))
     return info
 
@@ -117,13 +123,15 @@ with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r,timeout
 def install():
     if os.geteuid()!=0 or not Path("/etc/gentoo-release").is_file():
         raise ValueError("Run as root on Gen Two Gentoo")
-    rinfo=trusted_regular(ROUTER); sinfo=trusted_regular(SOURCE)
+    rinfo=trusted_regular(ROUTER); sinfo=trusted_regular(SOURCE,reviewed_root_group=True)
     trusted_regular(CONFIG)
     if any(os.path.lexists(p) for p in (HOSTS,SERVICE)):
         raise ValueError("Relay installation already exists; no changes made")
     if subprocess.check_output(["ss","-ltnH","( sport = :18089 )"],text=True).strip():
         raise ValueError("Private port occupied")
     cfg=json.loads(CONFIG.read_text())
+    if isinstance(cfg.get("ssh_port"),str) and re.fullmatch(r"[0-9]{1,5}",cfg["ssh_port"]):
+        cfg["ssh_port"]=int(cfg["ssh_port"])
     cmd=service_text(cfg)
     known=Path(cfg["known_hosts"])
     trusted_regular(known)
