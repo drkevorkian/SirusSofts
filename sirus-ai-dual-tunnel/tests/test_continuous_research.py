@@ -224,6 +224,38 @@ class ContinuousResearchTests(unittest.TestCase):
         for lease in leases:
             self.assertTrue(self.research.finish(lease,"draft",lease["target"]))
 
+    def test_status_expired_lease_is_not_active_or_mutated(self):
+        self.add_doc()
+        with sqlite3.connect(self.pdf) as db:
+            db.execute("INSERT INTO excerpts VALUES(?,?,?,?)",(SHA,3,1,"Second section."))
+            db.execute("UPDATE documents SET excerpts=2 WHERE sha256=?",(SHA,))
+        self.research.inventory()
+        self.research.control("configure",value={"target":"auto","background_concurrency":2})
+        self.research.control("enable")
+        nvidia=self.research.claim(worker="nvidia",model_id="sirussofts-coder")
+        amd=self.research.claim(worker="amd",model_id="sirussofts-coder")
+        self.assertIsNotNone(nvidia)
+        self.assertIsNotNone(amd)
+        now=time.time()
+        with connect(self.db) as db:
+            db.execute("UPDATE cr_jobs SET lease_until=? WHERE id=?",(now,nvidia["id"]))
+            db.execute("UPDATE cr_jobs SET lease_until=? WHERE id=?",(now+10,amd["id"]))
+        with patch("continuous_research.time.time",return_value=now):
+            report=self.research.status()
+        self.assertEqual(report["jobs"]["leased"],2)
+        self.assertEqual([x["id"] for x in report["active_jobs"]],[amd["id"]])
+        self.assertEqual(report["active"]["id"],amd["id"])
+        self.assertEqual(report["worker_counts"],[{"worker":"amd","active":1,"completed_hour":0}])
+        self.assertEqual(report["expired_leases"],1)
+        with connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT state,token FROM cr_jobs WHERE id=?",
+                (nvidia["id"],)).fetchone()[:],("leased",nvidia["token"]))
+        with patch("continuous_research.time.time",return_value=now+10):
+            report=self.research.status()
+        self.assertEqual(report["expired_leases"],2)
+        self.assertEqual(report["active_jobs"],[])
+        self.assertIsNone(report["active"])
+
     def test_mac_disabled_skips_probe_and_claim(self):
         engine=ai.Engine.__new__(ai.Engine)
         engine.db=self.db

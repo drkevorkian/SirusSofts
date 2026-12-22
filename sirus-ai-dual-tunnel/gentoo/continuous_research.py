@@ -1300,17 +1300,22 @@ class ContinuousResearch:
             recent=db.execute("""SELECT id,kind,title,extraction_status,pages,
                 extracted_parts,missing_pages,eligible,excluded,priority,present
                 FROM cr_sources ORDER BY priority DESC,title LIMIT 60""").fetchall()
+            # Persisted queue state is not proof of a live worker. Project
+            # only leases valid at this snapshot time, without reclaiming
+            # or changing durable jobs from a read-only admin request.
+            expired_leases=db.execute("""SELECT count(*) FROM cr_jobs
+                WHERE state='leased' AND lease_until<=?""",(report_time,)).fetchone()[0]
             in_flight=db.execute("""SELECT j.id,j.pass_completed,j.passes,
                 s.source_id,s.page,s.part,j.worker,j.attempts,j.error,j.lease_until
                 FROM cr_jobs j JOIN cr_sections s ON s.slot=j.slot
-                AND s.revision=j.revision WHERE j.state='leased'
-                ORDER BY j.worker,j.id LIMIT 4""").fetchall()
+                AND s.revision=j.revision WHERE j.state='leased' AND j.lease_until>?
+                ORDER BY j.worker,j.id LIMIT 4""",(report_time,)).fetchall()
             worker_counts=[dict(r) for r in db.execute("""SELECT worker,
-                sum(CASE WHEN state='leased' THEN 1 ELSE 0 END) active,
+                sum(CASE WHEN state='leased' AND lease_until>? THEN 1 ELSE 0 END) active,
                 sum(CASE WHEN state='completed' AND updated>=? THEN 1 ELSE 0 END) completed_hour
                 FROM cr_jobs WHERE worker IN ('cpu','amd','nvidia','mac','amd2')
-                AND (state='leased' OR (state='completed' AND updated>=?))
-                GROUP BY worker""",(report_time-3600,report_time-3600))]
+                AND ((state='leased' AND lease_until>?) OR (state='completed' AND updated>=?))
+                GROUP BY worker""",(report_time,report_time-3600,report_time,report_time-3600))]
             recent_jobs=db.execute("""SELECT j.id,j.cycle,j.state,
                 j.pass_completed,j.passes,j.attempts,j.error,s.source_id,
                 s.page,s.part,d.title,c.actor cancelled_by
@@ -1402,6 +1407,7 @@ class ContinuousResearch:
                 "queued_growth_last_samples":queue_delta,
                 "active":dict(in_flight[0]) if in_flight else None,
                 "active_jobs":[dict(r) for r in in_flight],
+                "expired_leases":expired_leases,
                 "worker_counts":worker_counts,
                 "interactive_jobs":chat,"cpu_load_1m":load,
                 "free_ram_mib":free_mib,"process_rss_mib":resident_mib,

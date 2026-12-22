@@ -424,3 +424,5 @@ not as a mixture of old counts and newly completed rows. No history is
 modified or WAL mode changed by browsing this page.
 
 Continuous research claims sample time after acquiring the SQLite writer. Quiet-hour and override checks, expired-lease recovery, and the newly granted lease use that timestamp; a daily energy aggregate from another UTC day is rejected and refreshed on the next poll. Existing foreground routing is unchanged.
+
+Private continuous-research status distinguishes durable leased rows from currently valid leases. Active worker details/counts exclude leases at or past their deadline, and `expired_leases` counts expired rows awaiting normal scheduler recovery. Status never renews or reclaims work.
