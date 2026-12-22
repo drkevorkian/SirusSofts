@@ -1121,6 +1121,69 @@ class ContinuousResearchTests(unittest.TestCase):
         self.assertNotEqual(again["token"],lease["token"])
         self.assertTrue(self.research.finish(again,"only current source"))
 
+    def test_exact_returned_pdf_resumes_partial_work_in_open_cycle(self):
+        self.add_doc()
+        self.add_doc(FAILED,text="Another eligible source")
+        self.research.inventory()
+        self.research.control("configure",value={"passes":2})
+        self.research.control("priority",source_id="pdf:"+SHA,value=10)
+        self.research.control("enable")
+        first=self.research.claim()
+        self.assertEqual(first["source_id"],"pdf:"+SHA)
+        self.assertTrue(self.research.finish(first,"retained draft"))
+        stale=self.research.claim()
+        self.assertEqual(stale["id"],first["id"])
+        with sqlite3.connect(self.pdf) as con:
+            con.execute("DELETE FROM documents WHERE sha256=?",(SHA,))
+            con.execute("DELETE FROM excerpts WHERE sha256=?",(SHA,))
+        self.research.inventory()
+        self.assertFalse(self.research.finish(stale,"invalid stale draft"))
+        self.add_doc()
+        self.research.inventory()
+        fresh=self.research.claim()
+        self.assertEqual(fresh["id"],first["id"])
+        self.assertEqual(fresh["pass_completed"],1)
+        self.assertNotEqual(fresh["token"],stale["token"])
+        self.assertFalse(self.research.finish(stale,"invalid stale draft"))
+        self.assertTrue(self.research.finish(fresh,"second draft"))
+        with connect(self.db) as con:
+            self.assertEqual([row[0] for row in con.execute(
+                "SELECT notes FROM cr_results WHERE job_id=? ORDER BY pass_number",(first["id"],))],
+                ["retained draft","second draft"])
+
+    def test_returned_snapshot_stays_stopped_until_explicit_resume(self):
+        self.add_doc()
+        saved="6"*32;key="research:"+saved
+        spec='{"source_type":"text","title":"Saved fixture"}'
+        with connect(self.db) as con:
+            con.execute("""INSERT INTO research_jobs(id,spec,target,model_id,state,
+                source_text,source_sha256,created,updated)
+                VALUES(?,?,?,?,?,?,?,?,?)""",
+                (saved,spec,"auto","sirussofts-coder","completed",
+                 "Snapshot text",digest("Snapshot text"),1,1))
+        self.research.inventory()
+        self.research.control("include",source_id=key)
+        self.research.control("priority",source_id=key,value=10)
+        self.research.control("enable")
+        first=self.research.claim()
+        self.assertEqual(first["source_id"],key)
+        with connect(self.db) as con:
+            con.execute("UPDATE research_jobs SET spec='{}' WHERE id=?",(saved,))
+        self.research.inventory()
+        self.research.control("stop")
+        with connect(self.db) as con:
+            con.execute("UPDATE research_jobs SET spec=? WHERE id=?",(spec,saved))
+        self.research.inventory()
+        with connect(self.db) as con:
+            self.assertEqual(con.execute("SELECT state FROM cr_jobs WHERE id=?",(first["id"],)).fetchone()[0],"superseded")
+        self.assertIsNone(self.research.claim())
+        self.research.control("resume")
+        fresh=self.research.claim()
+        self.assertEqual(fresh["id"],first["id"])
+        self.assertNotEqual(fresh["token"],first["token"])
+        self.assertFalse(self.research.finish(first,"stale draft"))
+        self.assertTrue(self.research.finish(fresh,"fresh draft"))
+
     def test_nontext_source_revision_requeues_even_if_chunk_unchanged(self):
         self.add_doc()
         self.research.inventory()

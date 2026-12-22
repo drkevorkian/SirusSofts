@@ -566,6 +566,7 @@ class ContinuousResearch:
                 db.execute("""UPDATE cr_sections SET current=0 WHERE current=1 AND source_id IN
                     (SELECT id FROM cr_sources WHERE present=0)""")
                 self._supersede(db)
+                self._resume_current_revisions(db,time.time())
         return counts
 
     @staticmethod
@@ -583,6 +584,26 @@ class ContinuousResearch:
              WHERE s.slot=cr_jobs.slot AND s.revision=cr_jobs.revision
              AND s.current=1 AND d.eligible=1 AND d.present=1 AND d.excluded=0)""",
                    (time.time(),))
+
+    @staticmethod
+    def _resume_current_revisions(db, now, source_id=None):
+        # Retain the original partial passes in the open coverage cycle.
+        # No closed-cycle, cancelled, failed or completed job is revived.
+        mode=db.execute("SELECT mode FROM cr_config WHERE id=1").fetchone()[0]
+        if mode not in ("running","paused"):
+            return
+        predicate="""state='superseded'
+            AND cycle IN (SELECT id FROM cr_cycles WHERE state='open')
+            AND EXISTS (SELECT 1 FROM cr_sections s JOIN cr_sources d
+              ON d.id=s.source_id WHERE s.slot=cr_jobs.slot
+              AND s.revision=cr_jobs.revision AND s.current=1
+              AND d.present=1 AND d.eligible=1 AND d.excluded=0
+              AND (? IS NULL OR d.id=?))"""
+        db.execute("""INSERT INTO cr_events(happened,kind,subject,detail)
+            SELECT ?,'job-resumed',id,'source-current' FROM cr_jobs WHERE """+predicate,
+                   (now,source_id,source_id))
+        db.execute("""UPDATE cr_jobs SET state='queued',token='',retry_at=0,
+            lease_until=0,updated=? WHERE """+predicate,(now,source_id,source_id))
 
     def control(self, action, *, source_id="", value=None, job_id="", actor=""):
         if action not in ("enable", "pause", "resume", "stop", "disable",
@@ -649,15 +670,7 @@ class ContinuousResearch:
                         self._supersede(db)
                     else:
                         # Re-included unchanged work resumes in the open cycle.
-                        db.execute("""UPDATE cr_jobs SET state='queued',token='',
-                            retry_at=0,lease_until=0,updated=?
-                            WHERE state='superseded'
-                            AND cycle IN (SELECT id FROM cr_cycles WHERE state='open')
-                            AND EXISTS (SELECT 1 FROM cr_sections s JOIN cr_sources d
-                              ON d.id=s.source_id WHERE s.slot=cr_jobs.slot
-                              AND s.revision=cr_jobs.revision AND s.current=1
-                              AND d.id=? AND d.present=1 AND d.eligible=1
-                              AND d.excluded=0)""",(now,source_id))
+                        self._resume_current_revisions(db,now,source_id)
                 self._event(db,action,source_id)
             elif action == "scan":
                 db.execute("UPDATE cr_config SET scan_requested=1,updated=? WHERE id=1",(now,))
@@ -740,6 +753,7 @@ class ContinuousResearch:
                         WHERE state='stopped' AND NOT EXISTS (
                           SELECT 1 FROM cr_job_cancellations c
                           WHERE c.job_id=cr_jobs.id)""")
+                    self._resume_current_revisions(db,now)
                 self._event(db,action,"research")
         return self.status()
 

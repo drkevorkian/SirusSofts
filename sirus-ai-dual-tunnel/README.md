@@ -433,3 +433,10 @@ snapshot. Retired sections cannot be claimed, active leases are superseded,
 and retained pass history and the source's prior inclusion choice are preserved.
 Reading a selected snapshot also checks that its originating record still
 describes a supported source; no URL is re-fetched.
+
+When a previously missing or excluded source returns with the exact same
+selected revision, unfinished superseded work in the still-open coverage
+cycle resumes with its prior completed passes and a new lease token.
+A stopped or disabled queue waits for explicit enable/resume. Completed,
+failed, cancelled and closed-cycle jobs are not revived, and older lease
+tokens cannot publish results.
