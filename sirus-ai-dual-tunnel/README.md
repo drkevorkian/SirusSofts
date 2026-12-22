@@ -416,3 +416,9 @@ The fixed hourly cutoffs use one report timestamp. OS/GPU probes still run
 after releasing the database snapshot; their readings are separately observed
 point-in-time metrics. Refresh does not change SQLite journal mode, write
 resource samples or activate workers.
+
+Private source history also reads source metadata, result counts, selected
+job/pass pages and audit totals/events from a single read-only transaction.
+A pass committed during the request becomes visible on the next refresh,
+not as a mixture of old counts and newly completed rows. No history is
+modified or WAL mode changed by browsing this page.

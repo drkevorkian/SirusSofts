@@ -725,6 +725,50 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertEqual(db.execute("""SELECT state FROM cr_cycles
                 WHERE id=1""").fetchone()[0],"completed")
 
+    def test_source_history_uses_one_read_only_snapshot_when_a_pass_finishes(self):
+        import continuous_research as cr
+        self.add_doc()
+        self.research.inventory()
+        self.research.control("configure",value={"passes":1})
+        self.research.control("enable")
+        lease=self.research.claim(worker="nvidia",model_id="sirussofts-coder")
+        self.assertIsNotNone(lease)
+        original=sqlite3.connect
+        completed=[]
+        errors=[]
+        traced=[]
+        opened=[]
+        def attach(*args,**kwargs):
+            opened.append((args,kwargs))
+            db=original(*args,**kwargs)
+            def after_total(sql):
+                traced.append(sql)
+                if completed or errors or "SELECT j.id,j.cycle,j.state" not in sql:
+                    return
+                try:
+                    with patch.object(cr.sqlite3,"connect",original):
+                        completed.append(self.research.finish(lease,"Fictional completed pass"))
+                except Exception as exc:
+                    errors.append(exc)
+            db.set_trace_callback(after_total)
+            return db
+        with patch.object(cr.sqlite3,"connect",side_effect=attach):
+            first=self.research.history(lease["source_id"])
+        self.assertEqual(errors,[])
+        self.assertEqual(completed,[True])
+        self.assertEqual(first["pass_results_total"],0)
+        self.assertEqual(first["passes"],[])
+        self.assertEqual(first["jobs"][0]["state"],"leased")
+        self.assertEqual(first["jobs"][0]["pass_completed"],0)
+        self.assertTrue(opened[0][0][0].endswith("?mode=ro"))
+        self.assertTrue(opened[0][1]["uri"])
+        self.assertNotIn("PRAGMA journal_mode=WAL",traced)
+        next_page=self.research.history(lease["source_id"])
+        self.assertEqual(next_page["pass_results_total"],1)
+        self.assertEqual(len(next_page["passes"]),1)
+        self.assertEqual(next_page["jobs"][0]["state"],"completed")
+        self.assertGreater(next_page["audit_total"],first["audit_total"])
+
     def test_source_history_is_complete_paginated_and_preserves_old_revisions(self):
         self.add_doc()
         self.research.inventory()

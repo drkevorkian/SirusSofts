@@ -1154,7 +1154,7 @@ class ContinuousResearch:
             raise ValueError("Invalid history page size")
         if type(audit_offset) is not int or not 0<=audit_offset<=1000000:
             raise ValueError("Invalid audit offset")
-        with connect(self.db_path) as db:
+        with read_snapshot(self.db_path) as db:
             source=db.execute("""SELECT id,kind,title,revision,content_sha,
                 extraction_status,reviewed,pages,extracted_parts,missing_pages,
                 eligible,excluded,priority,present FROM cr_sources
