@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shlex
@@ -120,7 +121,14 @@ with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r,timeout
     print("PASS: signed private research status; jobs",x.get("jobs"))
 """
 
-def install():
+def validate_host_fingerprint(output, expected):
+    rows=[line.split() for line in output.splitlines() if line.strip()]
+    if (len(rows)!=1 or len(rows[0])<4 or rows[0][0]!='256' or rows[0][1]!=expected
+            or rows[0][-1]!='(ED25519)'):
+        raise ValueError('Pinned SSH host fingerprint mismatch')
+
+
+def install(expected_host_fingerprint):
     if os.geteuid()!=0 or not Path("/etc/gentoo-release").is_file():
         raise ValueError("Run as root on Gen Two Gentoo")
     rinfo=trusted_regular(ROUTER); sinfo=trusted_regular(SOURCE,reviewed_root_group=True)
@@ -134,7 +142,12 @@ def install():
         cfg["ssh_port"]=int(cfg["ssh_port"])
     cmd=service_text(cfg)
     known=Path(cfg["known_hosts"])
-    trusted_regular(known)
+    if known!=Path('/etc/sirus-gentoo-node/tunnel_known_hosts'):
+        raise ValueError('Unexpected existing tunnel host-key path')
+    knowninfo=known.lstat()
+    if (not stat.S_ISREG(knowninfo.st_mode) or knowninfo.st_uid not in (0,pwd.getpwnam('sirusnode').pw_uid)
+            or knowninfo.st_mode&0o077):
+        raise ValueError('Existing host-key file is not private and trusted')
     keyinfo=KEY.lstat()
     if (not stat.S_ISREG(keyinfo.st_mode) or keyinfo.st_uid!=__import__("pwd").getpwnam("sirusai").pw_uid or keyinfo.st_mode&0o077):
         raise ValueError("Relay identity must be private and owned by sirusai")
@@ -147,6 +160,8 @@ def install():
     changed=False; created=[]; enabled=False
     try:
         atomic(HOSTS,known.read_bytes(),0o644); created.append(HOSTS)
+        fingerprint=subprocess.check_output(["ssh-keygen","-lf",str(HOSTS)],text=True,timeout=10)
+        validate_host_fingerprint(fingerprint,expected_host_fingerprint)
         host=cfg["host"] if cfg["ssh_port"]==22 else "["+cfg["host"]+"]:"+str(cfg["ssh_port"])
         subprocess.run(["ssh-keygen","-F",host,"-f",str(HOSTS)],check=True,timeout=10,stdout=subprocess.DEVNULL)
         if SOURCE.read_bytes()!=original or ROUTER.read_bytes()!=launcher:
@@ -185,8 +200,11 @@ def install():
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--install",action="store_true",required=True)
-    p.parse_args()
-    try: install()
+    p.add_argument("--expected-host-fingerprint",required=True)
+    args=p.parse_args()
+    if not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}",args.expected_host_fingerprint):
+        p.error("Provide the verified ED25519 host-key fingerprint")
+    try: install(args.expected_host_fingerprint)
     except (ValueError,OSError,subprocess.SubprocessError) as e:
         raise SystemExit("STOP: "+str(e))
 

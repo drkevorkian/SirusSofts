@@ -21,6 +21,14 @@ class InstallerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.patch_launcher(old.replace("--gpu-only","--chat-only"))
 
+    def test_exact_host_fingerprint(self):
+        expected="SHA256:"+"a"*43
+        row="256 "+expected+" test.example (ED25519)\\n".replace("\\n","\n")
+        m.validate_host_fingerprint(row,expected)
+        with self.assertRaises(ValueError): m.validate_host_fingerprint(row,"SHA256:"+"b"*43)
+        with self.assertRaises(ValueError): m.validate_host_fingerprint(row+row,expected)
+        with self.assertRaises(ValueError): m.validate_host_fingerprint(row.replace("ED25519","RSA"),expected)
+
     def test_restricted_transport(self):
         cfg={"host":"74.208.40.187","ssh_port":22}
         args=m.args_for(cfg)
