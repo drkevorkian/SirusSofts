@@ -1,5 +1,9 @@
 """Signed CMS-to-Gentoo administrator bridge: strict keys, TTL and replay."""
 import os
+import json
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 import sqlite3
 from threading import Thread
@@ -173,6 +177,57 @@ class ResearchBridgeTests(unittest.TestCase):
                         urllib.request.urlopen(req,timeout=3)
                     self.assertEqual(exc.exception.code,403)
                 verify_mock.assert_not_called()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
+    def test_private_listener_accepts_signed_calls_and_rejects_public_and_replay(self):
+        route="/api/in/research/continuous"
+        control=route+"/control"
+        calls=[]
+        engine=SimpleNamespace(db=self.db,continuous=SimpleNamespace(
+            status=lambda: {"mode":"running","target":"nvidia"},
+            control=lambda action,**kw: calls.append(action) or {"ok":True}))
+        server=ai.PrivateResearchAdminServer(("127.0.0.1",0),ai.PrivateResearchAdminHandler)
+        server.engine=engine
+        thread=Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        base=f"http://127.0.0.1:{server.server_address[1]}"
+        def req(path,headers=None,body=None):
+            return urllib.request.urlopen(urllib.request.Request(base+path,data=body,
+                headers=headers or {}),timeout=3)
+        def verify_test(headers,path,raw,db):
+            return verify(headers,path,raw,db,key_path=self.key)
+        try:
+            with patch.object(ai,"verify_research_admin",side_effect=verify_test):
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    req(route)
+                self.assertEqual(err.exception.code,403)
+                valid=self.headers(path=route,body=b"",ts=int(time.time()),nonce="1"*32)
+                with req(route,valid) as response:
+                    self.assertEqual(json.load(response)["target"],"nvidia")
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    req(route,valid)
+                self.assertEqual(err.exception.code,403)
+                for forbidden in ("/healthz","/api/in/jobs"):
+                    with self.assertRaises(urllib.error.HTTPError) as err:
+                        req(forbidden)
+                    self.assertEqual(err.exception.code,404)
+                body=b'{"action":"pause","local_only":true}'
+                hdr=self.headers(path=control,body=body,ts=int(time.time()),nonce="2"*32)
+                hdr["Content-Type"]="application/json"
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    req(control,hdr,body.replace(b"pause",b"resume"))
+                self.assertEqual(err.exception.code,403)
+                self.assertEqual(calls,[])
+                with req(control,hdr,body) as response:
+                    self.assertTrue(json.load(response)["ok"])
+                self.assertEqual(calls,["pause"])
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    req(control,hdr,body)
+                self.assertEqual(err.exception.code,403)
+                self.assertEqual(calls,["pause"])
         finally:
             server.shutdown()
             server.server_close()

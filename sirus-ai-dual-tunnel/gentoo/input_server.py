@@ -1309,6 +1309,7 @@ class Engine:
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    private_research_admin = False
     server_version = 'SirusAI-Input/1.0'
 
     def log_message(self, fmt, *args):
@@ -1325,8 +1326,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        # This listener is reachable through the public application transport.
-        if self.path in ADMIN_ROUTES:
+        # Only the distinct, opt-in private listener accepts signed admin routes.
+        if self.private_research_admin and self.path not in ADMIN_ROUTES:
+            return self.respond(404, {'error': 'Not found'})
+        if self.path in ADMIN_ROUTES and not self.private_research_admin:
             return self.respond(403, {'error': 'Private administration required'})
         if self.path in ('/healthz', '/api/in/health'):
             mac_only = getattr(self.server.engine, 'mac_chat_only', False) is True
@@ -1397,8 +1400,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.respond(404, {'error': 'Not found'})
 
     def do_POST(self):
-        # This listener is reachable through the public application transport.
-        if self.path in ADMIN_ROUTES:
+        # Only the distinct, opt-in private listener accepts signed admin routes.
+        if self.private_research_admin and self.path not in ADMIN_ROUTES:
+            return self.respond(404, {'error': 'Not found'})
+        if self.path in ADMIN_ROUTES and not self.private_research_admin:
             return self.respond(403, {'error': 'Private administration required'})
         research_create=self.path=='/api/in/research'
         continuous_control=self.path=='/api/in/research/continuous/control'
@@ -1534,6 +1539,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.respond(503, {'error': str(e)[:150]})
 
 
+class PrivateResearchAdminHandler(Handler):
+    private_research_admin = True
+
+
+class PrivateResearchAdminServer(http.server.ThreadingHTTPServer):
+    def get_request(self):
+        sock, address = super().get_request()
+        sock.settimeout(5)
+        return sock, address
+
+
 def manual_index_loop(stop, index=None):
     # Never write to the ingest database; the private FTS sidecar is derived
     # and can be recreated. Newly approved sources appear after next sync.
@@ -1552,6 +1568,8 @@ def main():
     global WINDOWS_CHAT_CLIENT
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=18082)
+    ap.add_argument('--research-admin-port', type=int, default=None,
+                    help='Opt-in dedicated loopback-only signed research administration listener')
     ap.add_argument('--db', default='/var/lib/sirus-ai-dual/input.sqlite3')
     ap.add_argument('--secret', default='/etc/sirus-ai-dual/secret')
     ap.add_argument('--gpu-percent', type=int, default=90)
@@ -1578,6 +1596,9 @@ def main():
     ap.add_argument('--sampling-seed', type=int)
     ap.add_argument('--reasoning-effort', help='Exact advertised local model reasoning effort')
     args = ap.parse_args()
+    if args.research_admin_port is not None and (not 1024 <= args.research_admin_port <= 65535
+            or args.research_admin_port == args.port):
+        ap.error('Research admin requires a distinct unprivileged loopback port')
     if args.mac_chat_only and (not args.chat_only or args.workers != 1
                                or args.gpu_only or args.interactive_amd2):
         ap.error('--mac-chat-only requires --chat-only --workers 1 and no GPU-only or AMD2 option')
@@ -1619,11 +1640,31 @@ def main():
         threading.Thread(target=role_thread,args=('learn',manual_index_loop,engine.stop,manual_index),daemon=True).start()
     server = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     server.engine = engine
-    print('Sirus AI INPUT listening on 127.0.0.1:%s' % args.port, flush=True)
+    admin_server = None
+    admin_thread = None
     try:
+        if args.research_admin_port is not None:
+            try:
+                admin_server = PrivateResearchAdminServer(
+                    ('127.0.0.1', args.research_admin_port), PrivateResearchAdminHandler)
+            except OSError:
+                print('Private research admin listener unavailable; public chat remains active',
+                      file=sys.stderr, flush=True)
+            else:
+                admin_server.engine = engine
+                admin_thread = threading.Thread(target=admin_server.serve_forever, daemon=True)
+                admin_thread.start()
+                print('Private signed research admin listening on loopback', flush=True)
+        print('Sirus AI INPUT listening on 127.0.0.1:%s' % args.port, flush=True)
         server.serve_forever(poll_interval=0.5)
     finally:
         engine.stop.set()
+        if admin_server is not None:
+            if admin_thread is not None and admin_thread.is_alive():
+                admin_server.shutdown()
+                admin_thread.join(timeout=2)
+            admin_server.server_close()
+        server.server_close()
 
 
 if __name__ == '__main__':

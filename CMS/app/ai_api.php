@@ -81,6 +81,10 @@ function cms_ai_api_upstream(string $kind,string $path,?array $payload=null):arr
                        '/api/in/research/procedures',
                        '/api/in/research/procedures/control'],true)){
         cms_need_admin();
+        if($kind!=='input')throw new InvalidArgumentException('Unsupported research bridge channel.');
+        // This port is reserved for the dedicated private SSH relay; never
+        // fall back to the public application transport on 18485.
+        $url='http://127.0.0.1:18489'.$path;
         if((str_ends_with($path,'/control')||str_ends_with($path,'/history'))
             &&$body===null)
             throw new InvalidArgumentException('Missing administrative request.');
