@@ -422,3 +422,5 @@ job/pass pages and audit totals/events from a single read-only transaction.
 A pass committed during the request becomes visible on the next refresh,
 not as a mixture of old counts and newly completed rows. No history is
 modified or WAL mode changed by browsing this page.
+
+Continuous research claims sample time after acquiring the SQLite writer. Quiet-hour and override checks, expired-lease recovery, and the newly granted lease use that timestamp; a daily energy aggregate from another UTC day is rejected and refreshed on the next poll. Existing foreground routing is unchanged.

@@ -961,6 +961,59 @@ class ContinuousResearchTests(unittest.TestCase):
                 self.assertEqual(con.execute("SELECT count(*) FROM cr_results").fetchone()[0],0)
                 self.assertEqual(con.execute("SELECT count(*) FROM cr_energy_attempts").fetchone()[0],0)
 
+    def claim_after_clock_advance(self, before, after):
+        from contextlib import contextmanager
+        import continuous_research as cr
+        current=[before]
+        real_connect=cr.connect
+        @contextmanager
+        def after_wait(path):
+            with real_connect(path) as con:
+                class Writer:
+                    def execute(self,sql,*args):
+                        result=con.execute(sql,*args)
+                        if sql=="BEGIN IMMEDIATE":
+                            current[0]=after
+                        return result
+                yield Writer()
+        with patch.object(cr,"connect",after_wait),patch.object(cr.time,"time",lambda:current[0]):
+            return self.research.claim()
+
+    def test_claim_lease_starts_at_writer_acquisition(self):
+        self.add_doc()
+        self.research.inventory()
+        self.research.control("enable")
+        before=time.time()
+        after=before+30
+        lease=self.claim_after_clock_advance(before,after)
+        self.assertIsNotNone(lease)
+        with connect(self.db) as db:
+            row=db.execute("SELECT updated,lease_until FROM cr_jobs WHERE id=?",(lease["id"],)).fetchone()
+            self.assertEqual(row["updated"],after)
+            self.assertEqual(row["lease_until"],after+LEASE_SECONDS)
+
+    def test_claim_rechecks_quiet_hours_after_wait(self):
+        self.add_doc()
+        self.research.inventory()
+        self.research.control("enable")
+        self.research.control("configure",value={"quiet_start_utc":0,"quiet_end_utc":1})
+        midnight=(int(time.time())//86400+1)*86400
+        self.assertIsNone(self.claim_after_clock_advance(midnight-1,midnight+1))
+        with connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM cr_jobs WHERE state='leased'").fetchone()[0],0)
+
+    def test_claim_defers_old_day_energy_preflight(self):
+        self.add_doc()
+        self.research.inventory()
+        self.research.control("enable")
+        self.research.control("configure",value={"daily_energy_wh":200,"research_watts":100})
+        midnight=(int(time.time())//86400+1)*86400
+        self.assertIsNone(self.claim_after_clock_advance(midnight-1,midnight+1))
+        with connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM cr_jobs WHERE state='leased'").fetchone()[0],0)
+        # A new poll calculates the newly selected day's energy correctly.
+        self.assertIsNotNone(self.research.claim(now=midnight+2))
+
     def test_cycle_reeligibility_preserves_all_passes(self):
         self.add_doc()
         self.research.inventory()

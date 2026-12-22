@@ -831,7 +831,7 @@ class ContinuousResearch:
         # endpoint. The optional unbound path supports offline ledger callers.
         if worker is not None and worker not in ("cpu","nvidia","amd","mac","amd2"):
             raise ValueError("Unknown local research worker")
-        now = time.time() if now is None else now
+        supplied_now = now  # Explicit timestamps are supported for offline ledger callers.
         # GPU telemetry can execute a bounded local subprocess. Probe BEFORE
         # obtaining the write lock, so normal interactive work is not blocked.
         with connect(self.db_path) as preflight:
@@ -847,12 +847,17 @@ class ContinuousResearch:
         with connect(self.db_path) as db:
             usage = None
             version = None
+            budget_now = None
             if initial["daily_energy_wh"] and initial["mode"]=="running":
                 # Aggregate outside the writer lock. A concurrent commit on this
                 # same database invalidates the read; defer to the next poll.
                 version=db.execute("PRAGMA data_version").fetchone()[0]
-                usage=daily_energy(db,now)
+                budget_now = time.time() if supplied_now is None else supplied_now
+                usage=daily_energy(db,budget_now)
             db.execute("BEGIN IMMEDIATE")
+            # Probes and SQLite writer acquisition may wait. Admission and
+            # the new lease must use the time after the writer is obtained.
+            now = time.time() if supplied_now is None else supplied_now
             expired = db.execute("""SELECT id,attempts FROM cr_jobs
                 WHERE state='leased' AND lease_until<=?""",(now,)).fetchall()
             for row in expired:
@@ -897,8 +902,10 @@ class ContinuousResearch:
                 return None
             if conf["min_gpu_free_mib"] and gpu_devices is None:
                 return None  # Config enabled during preflight; fail closed.
-            if conf["daily_energy_wh"] and version!=db.execute("PRAGMA data_version").fetchone()[0]:
-                return None
+            if conf["daily_energy_wh"] and (
+                budget_now is None or int(budget_now)//86400 != int(now)//86400
+                or version!=db.execute("PRAGMA data_version").fetchone()[0]):
+                return None  # Budget snapshot belongs to another UTC day or revision.
             if admission_reasons(conf,gpu_devices=gpu_devices,now=now,energy_usage=usage,
                                  database_bytes=db_bytes):
                 return None
