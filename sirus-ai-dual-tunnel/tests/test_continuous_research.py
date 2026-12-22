@@ -63,6 +63,49 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertEqual(db.execute(
                 "SELECT count(*) FROM cr_resource_samples").fetchone()[0], 0)
 
+    def test_status_clamps_database_fields_to_one_read_snapshot(self):
+        import continuous_research as cr
+        self.add_doc()
+        self.research.inventory()
+        self.research.control("enable")
+        lease=self.research.claim(worker="nvidia",model_id="sirussofts-coder")
+        self.assertIsNotNone(lease)
+        original=sqlite3.connect
+        committed=[]
+        errors=[]
+        traced=[]
+        opened=[]
+        def attach(*args,**kwargs):
+            opened.append((args,kwargs))
+            db=original(*args,**kwargs)
+            def after_first(sql):
+                traced.append(sql)
+                if committed or errors or "SELECT state,count(*) n FROM cr_jobs" not in sql:
+                    return
+                try:
+                    with original(self.db) as writer:
+                        writer.execute("UPDATE cr_config SET mode='paused' WHERE id=1")
+                        writer.execute("UPDATE cr_jobs SET state='queued',token='',lease_until=0 WHERE id=?",(lease["id"],))
+                    committed.append(True)
+                except Exception as exc:
+                    errors.append(exc)
+            db.set_trace_callback(after_first)
+            return db
+        with patch.object(cr.sqlite3,"connect",side_effect=attach):
+            first=self.research.status()
+        self.assertEqual(errors,[])
+        self.assertEqual(committed,[True])
+        self.assertTrue(opened[0][0][0].endswith("?mode=ro"))
+        self.assertTrue(opened[0][1]["uri"])
+        self.assertNotIn("PRAGMA journal_mode=WAL",traced)
+        self.assertEqual(first["config"]["mode"],"running")
+        self.assertEqual(first["jobs"].get("leased"),1)
+        self.assertEqual(first["active"]["id"],lease["id"])
+        second=self.research.status()
+        self.assertEqual(second["config"]["mode"],"paused")
+        self.assertEqual(second["jobs"].get("queued"),1)
+        self.assertIsNone(second["active"])
+
     def add_doc(self, sha=SHA, status="ready", text="Verified source sentence.",
                 pages=3, updated=1):
         with sqlite3.connect(self.pdf) as con:

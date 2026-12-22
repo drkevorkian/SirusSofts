@@ -406,3 +406,13 @@ eligible approved manuals for each missing year and still verifies excerpt and
 page identity before use. A document titled for both years can cover both
 without a duplicate citation. Missing or budget-omitted year evidence is
 reported rather than substituted from another year.
+
+
+Continuous research admin status now reads configuration, job state/counts,
+inventory, progress, result/energy summaries and resource trend in one
+read-only SQLite snapshot. A concurrent queue or mode change appears on a
+subsequent refresh rather than mixing old and new counters in one response.
+The fixed hourly cutoffs use one report timestamp. OS/GPU probes still run
+after releasing the database snapshot; their readings are separately observed
+point-in-time metrics. Refresh does not change SQLite journal mode, write
+resource samples or activate workers.

@@ -51,6 +51,21 @@ def connect(path):
         db.close()
 
 
+@contextmanager
+def read_snapshot(path):
+    """One read-only transaction; do not configure journal mode on refresh."""
+    uri=Path(path).absolute().as_uri()+"?mode=ro"
+    db=sqlite3.connect(uri,uri=True,timeout=15,isolation_level=None)
+    try:
+        db.row_factory=sqlite3.Row
+        db.execute("PRAGMA busy_timeout=15000")
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        yield db
+    finally:
+        db.close()
+
+
 def init_schema(path):
     """Idempotent, additive migration; never modifies existing research tables."""
     with connect(path) as db:
@@ -1259,7 +1274,8 @@ class ContinuousResearch:
         # Admin status is a read operation: never contend for a write lock
         # merely to sample telemetry while inventory/learning is busy.
         # Resource samples remain available through the explicit sampler.
-        with connect(self.db_path) as db:
+        with read_snapshot(self.db_path) as db:
+            report_time=time.time()
             config=dict(db.execute("SELECT * FROM cr_config WHERE id=1").fetchone())
             rows=db.execute("""SELECT state,count(*) n FROM cr_jobs GROUP BY state""").fetchall()
             source=db.execute("""SELECT count(*) sources,
@@ -1287,7 +1303,7 @@ class ContinuousResearch:
                 sum(CASE WHEN state='completed' AND updated>=? THEN 1 ELSE 0 END) completed_hour
                 FROM cr_jobs WHERE worker IN ('cpu','amd','nvidia','mac','amd2')
                 AND (state='leased' OR (state='completed' AND updated>=?))
-                GROUP BY worker""",(time.time()-3600,time.time()-3600))]
+                GROUP BY worker""",(report_time-3600,report_time-3600))]
             recent_jobs=db.execute("""SELECT j.id,j.cycle,j.state,
                 j.pass_completed,j.passes,j.attempts,j.error,s.source_id,
                 s.page,s.part,d.title,c.actor cancelled_by
@@ -1329,8 +1345,7 @@ class ContinuousResearch:
                     THEN duration_ms END) output_duration_ms
                 FROM cr_results""").fetchone()
             completed_hour=db.execute("""SELECT count(*) FROM cr_results
-                WHERE created>=?""",(time.time()-3600,)).fetchone()[0]
-            report_time=time.time()
+                WHERE created>=?""",(report_time-3600,)).fetchone()[0]
             usage=daily_energy(db,report_time)
             energy=self._energy_summary(db,report_time)
             trend=db.execute("""SELECT minute,queued,leased,failed,
