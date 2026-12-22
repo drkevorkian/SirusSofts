@@ -913,8 +913,9 @@ class ContinuousResearch:
                                 "model_id":conf["model_id"]}
 
     def heartbeat(self, job_id, token):
-        now=time.time()
         with connect(self.db_path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            now=time.time()
             cur=db.execute("""UPDATE cr_jobs SET lease_until=?,updated=?
                 WHERE id=? AND token=? AND state='leased' AND lease_until>?""",
                 (now+LEASE_SECONDS,now,job_id,token,now))
@@ -964,9 +965,11 @@ class ContinuousResearch:
         if rate is not None and (type(rate) not in (float,int) or
             not math.isfinite(rate) or not 0<rate<=1_000_000):
             raise ValueError("Invalid reported token rate")
-        now=time.time()
         with connect(self.db_path) as db:
             db.execute("BEGIN IMMEDIATE")
+            # A writer can wait for SQLite. Check expiry only after it owns
+            # the write transaction, consistently across lease mutations.
+            now=time.time()
             row=db.execute("""SELECT pass_completed,passes FROM cr_jobs
                 WHERE id=? AND token=? AND state='leased' AND lease_until>?""",
                 (lease["id"],lease["token"],now)).fetchone()
@@ -998,12 +1001,14 @@ class ContinuousResearch:
             return True
 
     def fail(self, lease, error):
-        now=time.time()
         with connect(self.db_path) as db:
             db.execute("BEGIN IMMEDIATE")
+            # A writer can wait for SQLite. Check expiry only after it owns
+            # the write transaction, consistently across lease mutations.
+            now=time.time()
             row=db.execute("""SELECT attempts FROM cr_jobs WHERE id=?
-                AND token=? AND state='leased'""",
-                (lease["id"],lease["token"])).fetchone()
+                AND token=? AND state='leased' AND lease_until>?""",
+                (lease["id"],lease["token"],now)).fetchone()
             if not row:
                 return False
             attempts=row["attempts"]
@@ -1020,8 +1025,9 @@ class ContinuousResearch:
 
     def _start_energy_attempt(self, lease):
         """Snapshot assumptions immediately before inference, once per live lease."""
-        now = time.time()
         with connect(self.db_path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = time.time()
             return db.execute("""INSERT INTO cr_energy_attempts(attempt_id,started,watts,rate_microusd)
                 SELECT ?,?,c.research_watts,c.rate_microusd_kwh
                 FROM cr_jobs j CROSS JOIN cr_config c

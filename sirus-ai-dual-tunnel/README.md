@@ -191,6 +191,14 @@ Gentoo continuous research now reports logical CPU count, CPU load and host MemA
 
 An authenticated CMS administrator can cancel one queued or leased continuous-research job through the existing signed control endpoint. The admin form requires an explicit cancellation confirmation, and the backend validates the real CMS administrator identity and fixed-format job ID. A canceled job fences its old lease and retains prior checkpoints. Global Resume will not silently revive it, but a later full revisit cycle may schedule the same source again under a different job ID. **Cancellation does not kill an already-running model request.**
 
+Lease heartbeat, result completion, failure reporting and inference-attempt admission
+now check expiration after acquiring the SQLite write transaction. A worker whose
+lease has expired can neither renew it nor publish a success or failure, even if
+the write transaction waited for another writer. The existing scheduler alone
+records the expired lease and applies its retry/backoff policy. This does not
+cancel a previously started inference or guarantee restart/driver stability;
+the operator's existing review and resource controls are unchanged.
+
 The private research audit now records new job creation, claims, successful pass checkpoints, retries and terminal failures, stop/resume transitions, source supersession and administrator-attributed cancellation. Append-only SQLite triggers forbid editing/deleting audit events and cancellation entries. The existing signed source-history route offers separate pagination for pass outputs (eight per page) and audit events (20 per page); the CMS admin can inspect both and explicitly download a bounded private JSON report. Earlier events are preserved but missing historical transitions cannot be reconstructed. These records grow indefinitely until a separately approved retention and archive plan is implemented. They are **not** sanitized/public/training exports.
 
 The CMS evidence panel additionally shows a dedicated, bounded human-supported source-quotation feed, excluding current non-supported and stale records. Support documents a checked original quotation, not independent correctness or service-procedure safety.

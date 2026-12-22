@@ -816,6 +816,64 @@ class ContinuousResearchTests(unittest.TestCase):
         self.assertIsNotNone(replacement)
         self.assertNotEqual(replacement["token"],lease["token"])
 
+    def test_expired_failure_is_fenced_before_scheduler_recovery(self):
+        self.add_doc()
+        self.research.inventory()
+        self.research.control("enable")
+        lease=self.research.claim()
+        with connect(self.db) as con:
+            con.execute("UPDATE cr_jobs SET lease_until=0 WHERE id=?",(lease["id"],))
+            before=dict(con.execute("SELECT * FROM cr_jobs WHERE id=?",(lease["id"],)).fetchone())
+        self.assertFalse(self.research.fail(lease,RuntimeError("late worker error")))
+        with connect(self.db) as con:
+            self.assertEqual(dict(con.execute("SELECT * FROM cr_jobs WHERE id=?",(lease["id"],)).fetchone()),before)
+        self.assertIsNone(self.research.claim()) # scheduler, not stale worker, records expiration
+        with connect(self.db) as con:
+            self.assertEqual(con.execute("SELECT error FROM cr_jobs WHERE id=?",(lease["id"],)).fetchone()[0],"Worker lease expired")
+        replacement=self.research.claim(now=time.time()+60)
+        self.assertIsNotNone(replacement)
+        self.assertFalse(self.research.fail(lease,RuntimeError("old worker")))
+        self.assertTrue(self.research.finish(replacement,"new draft"))
+
+    def test_lease_mutations_sample_clock_after_write_lock(self):
+        from contextlib import contextmanager
+        import continuous_research as cr
+        self.add_doc()
+        self.research.inventory()
+        self.research.control("enable")
+        lease=self.research.claim()
+        with connect(self.db) as con:
+            before=dict(con.execute("SELECT * FROM cr_jobs WHERE id=?",(lease["id"],)).fetchone())
+        deadline=before["lease_until"]
+        current=[deadline-1]
+        real_connect=cr.connect
+        @contextmanager
+        def after_wait(path):
+            with real_connect(path) as con:
+                class Writer:
+                    def execute(self,sql,*args):
+                        if sql=="BEGIN IMMEDIATE":
+                            result=con.execute(sql,*args)
+                            current[0]=deadline
+                            return result
+                        # On original implicit writers, emulate the same lock
+                        # wait before the write actually reaches SQLite.
+                        if sql.lstrip().startswith(("UPDATE","INSERT")):
+                            current[0]=deadline
+                        return con.execute(sql,*args)
+                yield Writer()
+        for operation in (lambda:self.research.heartbeat(lease["id"],lease["token"]),
+                          lambda:self.research.finish(lease,"late draft"),
+                          lambda:self.research.fail(lease,RuntimeError("late error")),
+                          lambda:self.research._start_energy_attempt(lease)):
+            current[0]=deadline-1
+            with patch.object(cr,"connect",after_wait),patch.object(cr.time,"time",lambda:current[0]):
+                self.assertFalse(operation())
+            with connect(self.db) as con:
+                self.assertEqual(dict(con.execute("SELECT * FROM cr_jobs WHERE id=?",(lease["id"],)).fetchone()),before)
+                self.assertEqual(con.execute("SELECT count(*) FROM cr_results").fetchone()[0],0)
+                self.assertEqual(con.execute("SELECT count(*) FROM cr_energy_attempts").fetchone()[0],0)
+
     def test_cycle_reeligibility_preserves_all_passes(self):
         self.add_doc()
         self.research.inventory()
