@@ -522,7 +522,7 @@ class ContinuousResearch:
                 for job in db.execute("""SELECT id,spec,source_text,source_sha256,state
                     FROM research_jobs WHERE json_valid(spec)=1""").fetchall():
                     spec = json.loads(job["spec"])
-                    if spec.get("source_type") not in ("text", "url"):
+                    if not isinstance(spec, dict) or spec.get("source_type") not in ("text", "url"):
                         continue
                     source_id = "research:" + job["id"]
                     body = job["source_text"]
@@ -556,12 +556,12 @@ class ContinuousResearch:
                                  1,rev,stamp))
                     counts["sources"] += 1
                     counts["sections"] += (len(body)+CHUNK-1)//CHUNK if ready else 0
-                gone = db.execute("""SELECT id FROM cr_sources WHERE kind='pdf'
+                gone = db.execute("""SELECT id FROM cr_sources WHERE kind IN ('pdf','snapshot')
                     AND seen<>? AND present=1""", (stamp,)).fetchall()
                 for row in gone:
                     self._event(db, "removed", row["id"])
                 db.execute("""UPDATE cr_sources SET present=0,eligible=0,
-                    extraction_status='removed',updated=? WHERE kind='pdf' AND present=1 AND seen<>?""",
+                    extraction_status='removed',updated=? WHERE kind IN ('pdf','snapshot') AND present=1 AND seen<>?""",
                            (time.time(), stamp))
                 db.execute("""UPDATE cr_sections SET current=0 WHERE current=1 AND source_id IN
                     (SELECT id FROM cr_sources WHERE present=0)""")
@@ -955,9 +955,15 @@ class ContinuousResearch:
                 body=row["text"]
         else:
             with connect(self.db_path) as db:
-                row=db.execute("SELECT source_text FROM research_jobs WHERE id=?",
+                row=db.execute("SELECT source_text,spec FROM research_jobs WHERE id=?",
                                (lease["source_id"][9:],)).fetchone()
                 if not row:
+                    raise RuntimeError("Research snapshot unavailable")
+                try:
+                    spec=json.loads(row["spec"])
+                except (ValueError,TypeError):
+                    raise RuntimeError("Research snapshot unavailable") from None
+                if not isinstance(spec,dict) or spec.get("source_type") not in ("text","url"):
                     raise RuntimeError("Research snapshot unavailable")
                 body=row["source_text"]
         off=lease["byte_offset"]

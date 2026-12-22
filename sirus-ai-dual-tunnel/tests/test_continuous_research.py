@@ -1365,6 +1365,49 @@ class ContinuousResearchTests(unittest.TestCase):
         self.assertIn("Snapshot text",self.research._section_text(new))
         self.research.finish(new,"snapshot draft")
 
+    def test_unavailable_snapshot_retires_leases_without_erasing_pass_history(self):
+        self.research.control("configure",value={"passes":2})
+        self.research.control("enable")
+        for digit, mutation in (("3","missing"),("4","changed-type"),("5","invalid-spec")):
+            with self.subTest(mutation=mutation):
+                job_id=digit*32
+                key="research:"+job_id
+                spec='{"source_type":"text","title":"Saved fixture"}'
+                with connect(self.db) as con:
+                    con.execute("""INSERT INTO research_jobs(id,spec,target,model_id,state,
+                        source_text,source_sha256,created,updated)
+                        VALUES(?,?,?,?,?,?,?,?,?)""",
+                        (job_id,spec,"auto","sirussofts-coder","completed",
+                         "Snapshot text",digest("Snapshot text"),1,1))
+                self.research.inventory()
+                self.research.control("include",source_id=key)
+                first=self.research.claim()
+                self.assertEqual(first["source_id"],key)
+                self.assertTrue(self.research.finish(first,"retained draft"))
+                lease=self.research.claim()
+                self.assertEqual(lease["id"],first["id"])
+                with connect(self.db) as con:
+                    if mutation=="missing":
+                        con.execute("DELETE FROM research_jobs WHERE id=?",(job_id,))
+                    else:
+                        changed='{"source_type":"manual"}' if mutation=="changed-type" else '[]'
+                        con.execute("UPDATE research_jobs SET spec=? WHERE id=?",(changed,job_id))
+                with self.assertRaises(RuntimeError):
+                    self.research._section_text(lease)
+                self.research.inventory()
+                with connect(self.db) as con:
+                    self.assertEqual(tuple(con.execute(
+                        "SELECT present,eligible,extraction_status,excluded FROM cr_sources WHERE id=?",
+                        (key,)).fetchone()),(0,0,"removed",0))
+                    self.assertEqual(con.execute("SELECT count(*) FROM cr_sections WHERE source_id=? AND current=1",
+                                              (key,)).fetchone()[0],0)
+                    self.assertEqual(con.execute("SELECT state FROM cr_jobs WHERE id=?",
+                                              (lease["id"],)).fetchone()[0],"superseded")
+                    self.assertEqual(con.execute("SELECT notes FROM cr_results WHERE job_id=?",
+                                              (lease["id"],)).fetchone()[0],"retained draft")
+                self.assertFalse(self.research.finish(lease,"stale draft"))
+                self.assertIsNone(self.research.claim())
+
     def test_disabled_admission_and_draft_boundary(self):
         self.add_doc()
         self.research.inventory()
