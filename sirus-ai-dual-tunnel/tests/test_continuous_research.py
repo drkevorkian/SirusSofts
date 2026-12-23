@@ -40,6 +40,55 @@ class ContinuousResearchTests(unittest.TestCase):
             """)
         self.research=ContinuousResearch(self.db,self.pdf,self.base/"index.sqlite3")
 
+    def test_clean_cycle_does_not_rescan_catalog_on_claim_or_finish(self):
+        self.add_doc()
+        self.research.inventory()
+        self.research.control("configure",value={"passes":2})
+        self.research.control("enable")
+        first=self.research.claim(worker="nvidia",model_id="sirussofts-coder")
+        self.assertIsNotNone(first)
+        with connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT dirty FROM cr_queue_materialization").fetchone()[0],0)
+        # Finish may close a cycle but must never materialize an unchanged one.
+        with patch.object(self.research,"_supersede",side_effect=AssertionError("unexpected catalog scan")):
+            self.assertTrue(self.research.finish(first,"one","nvidia",duration_ms=1))
+            second=self.research.claim(worker="nvidia",model_id="sirussofts-coder")
+            self.assertEqual(second["id"],first["id"])
+            self.assertTrue(self.research.finish(second,"two","nvidia",duration_ms=1))
+        self.assertEqual(self.research.status()["cycle"]["state"],"completed")
+
+    def test_catalog_marker_is_transactional_and_reconciles_changed_source(self):
+        self.add_doc()
+        self.research.inventory()
+        self.research.control("enable")
+        first=self.research.claim(worker="nvidia",model_id="sirussofts-coder")
+        self.assertIsNotNone(first)
+        with connect(self.db) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE cr_sources SET excluded=1")
+            self.assertEqual(db.execute("SELECT dirty FROM cr_queue_materialization").fetchone()[0],1)
+            db.rollback()
+        with connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT dirty FROM cr_queue_materialization").fetchone()[0],0)
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE cr_sources SET excluded=1")
+        with connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT dirty FROM cr_queue_materialization").fetchone()[0],1)
+        self.assertIsNone(self.research.claim(worker="nvidia",model_id="sirussofts-coder"))
+        self.assertFalse(self.research.finish(first,"stale","nvidia",duration_ms=1))
+
+    def test_inventory_seen_marker_does_not_invalidate_clean_queue(self):
+        self.add_doc()
+        self.research.inventory()
+        self.research.control("enable")
+        self.assertIsNotNone(self.research.claim(worker="nvidia",model_id="sirussofts-coder"))
+        with connect(self.db) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE cr_sources SET seen=seen+1")
+            db.execute("UPDATE cr_sections SET seen=seen+1")
+        with connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT dirty FROM cr_queue_materialization").fetchone()[0],0)
+
     def test_inventory_busy_warning_retries_only_while_running(self):
         from contextlib import closing
         self.add_doc()

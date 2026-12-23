@@ -240,6 +240,45 @@ def init_schema(path):
         db.execute("""CREATE INDEX IF NOT EXISTS cr_result_recent
             ON cr_results(created)""")
 
+        # Only source/section eligibility or identity changes invalidate the
+        # materialized queue. The dirty marker is durable and changed in the
+        # same SQLite transaction as the underlying source rows.
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS cr_queue_materialization (
+          id INTEGER PRIMARY KEY CHECK(id=1),
+          dirty INTEGER NOT NULL DEFAULT 1 CHECK(dirty IN (0,1)),
+          cycle INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT OR IGNORE INTO cr_queue_materialization(id) VALUES(1);
+        UPDATE cr_queue_materialization SET dirty=1 WHERE id=1;
+        CREATE INDEX IF NOT EXISTS cr_job_cycle_state ON cr_jobs(cycle,state);
+        CREATE TRIGGER IF NOT EXISTS cr_queue_source_insert AFTER INSERT ON cr_sources
+          BEGIN UPDATE cr_queue_materialization SET dirty=1 WHERE id=1 AND dirty=0; END;
+        CREATE TRIGGER IF NOT EXISTS cr_queue_source_delete AFTER DELETE ON cr_sources
+          BEGIN UPDATE cr_queue_materialization SET dirty=1 WHERE id=1 AND dirty=0; END;
+        CREATE TRIGGER IF NOT EXISTS cr_queue_source_change
+          AFTER UPDATE OF id,eligible,present,excluded ON cr_sources
+          WHEN OLD.id IS NOT NEW.id OR OLD.eligible IS NOT NEW.eligible
+            OR OLD.present IS NOT NEW.present OR OLD.excluded IS NOT NEW.excluded
+          BEGIN UPDATE cr_queue_materialization SET dirty=1 WHERE id=1 AND dirty=0; END;
+        CREATE TRIGGER IF NOT EXISTS cr_queue_section_insert AFTER INSERT ON cr_sections
+          BEGIN UPDATE cr_queue_materialization SET dirty=1 WHERE id=1 AND dirty=0; END;
+        CREATE TRIGGER IF NOT EXISTS cr_queue_section_delete AFTER DELETE ON cr_sections
+          BEGIN UPDATE cr_queue_materialization SET dirty=1 WHERE id=1 AND dirty=0; END;
+        CREATE TRIGGER IF NOT EXISTS cr_queue_section_change
+          AFTER UPDATE OF slot,revision,source_id,current ON cr_sections
+          WHEN OLD.slot IS NOT NEW.slot OR OLD.revision IS NOT NEW.revision
+            OR OLD.source_id IS NOT NEW.source_id OR OLD.current IS NOT NEW.current
+          BEGIN UPDATE cr_queue_materialization SET dirty=1 WHERE id=1 AND dirty=0; END;
+        CREATE TRIGGER IF NOT EXISTS cr_queue_job_delete AFTER DELETE ON cr_jobs
+          BEGIN UPDATE cr_queue_materialization SET dirty=1 WHERE id=1 AND dirty=0; END;
+        CREATE TRIGGER IF NOT EXISTS cr_queue_job_identity
+          AFTER UPDATE OF cycle,slot,revision ON cr_jobs
+          WHEN OLD.cycle IS NOT NEW.cycle OR OLD.slot IS NOT NEW.slot
+            OR OLD.revision IS NOT NEW.revision
+          BEGIN UPDATE cr_queue_materialization SET dirty=1 WHERE id=1 AND dirty=0; END;
+        """)
+
 
 def database_size_bytes(path):
     """On-disk private SQLite footprint, including uncheckpointed WAL bytes.
@@ -838,23 +877,30 @@ class ContinuousResearch:
         else:
             cycle = active["id"]
             targeted=active["scope"]=="new_only"
-        self._supersede(db)
-        # Apply the targeted filter only when creating an off-cycle scan.
-        # Once open, newly discovered revisions can still join this cycle.
-        predicate=uncovered if targeted else ""
-        db.execute("""INSERT OR IGNORE INTO cr_jobs(id,cycle,slot,revision,passes,
-            state,created,updated)
-            SELECT lower(hex(randomblob(16))),?,s.slot,s.revision,?,'queued',?,?
-            FROM cr_sections s JOIN cr_sources d ON d.id=s.source_id
-            WHERE s.current=1 AND d.present=1 AND d.eligible=1 AND d.excluded=0 """
-            +predicate,(cycle,conf["passes"],now,now))
-        db.execute("""INSERT INTO cr_events(happened,kind,subject,detail)
-            SELECT ?,'job-queued',j.id,'' FROM cr_jobs j
-            WHERE j.cycle=? AND j.created=? AND NOT EXISTS (
-              SELECT 1 FROM cr_events v WHERE v.subject=j.id
-              AND v.kind='job-queued')""",(now,cycle,now))
-        active_count = db.execute("""SELECT count(*) FROM cr_jobs
-            WHERE cycle=? AND state IN ('queued','leased')""",(cycle,)).fetchone()[0]
+        materialized=db.execute("""SELECT dirty,cycle FROM cr_queue_materialization
+            WHERE id=1""").fetchone()
+        if not materialized or materialized["dirty"] or materialized["cycle"]!=cycle:
+            self._supersede(db)
+            # Only reconcile the whole catalog when it has actually changed
+            # or a new cycle begins. All claims still recheck source eligibility.
+            predicate=uncovered if targeted else ""
+            db.execute("""INSERT OR IGNORE INTO cr_jobs(id,cycle,slot,revision,passes,
+                state,created,updated)
+                SELECT lower(hex(randomblob(16))),?,s.slot,s.revision,?,'queued',?,?
+                FROM cr_sections s JOIN cr_sources d ON d.id=s.source_id
+                WHERE s.current=1 AND d.present=1 AND d.eligible=1 AND d.excluded=0 """
+                +predicate,(cycle,conf["passes"],now,now))
+            db.execute("""INSERT INTO cr_events(happened,kind,subject,detail)
+                SELECT ?,'job-queued',j.id,'' FROM cr_jobs j
+                WHERE j.cycle=? AND j.created=? AND NOT EXISTS (
+                  SELECT 1 FROM cr_events v WHERE v.subject=j.id
+                  AND v.kind='job-queued')""",(now,cycle,now))
+            db.execute("""INSERT INTO cr_queue_materialization(id,dirty,cycle) VALUES(1,0,?)
+                ON CONFLICT(id) DO UPDATE SET dirty=0,cycle=excluded.cycle""",(cycle,))
+        # Existence is enough, and the (cycle,state) index avoids counting
+        # hundreds of thousands of pending rows on every completed pass.
+        active_count = db.execute("""SELECT 1 FROM cr_jobs
+            WHERE cycle=? AND state IN ('queued','leased') LIMIT 1""",(cycle,)).fetchone()
         if not active_count:
             db.execute("UPDATE cr_cycles SET state='completed',completed=? WHERE id=?",
                        (now,cycle))
