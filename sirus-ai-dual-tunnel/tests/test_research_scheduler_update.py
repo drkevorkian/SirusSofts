@@ -27,6 +27,9 @@ class UpdateTests(unittest.TestCase):
         self.backup=self.path/"backup"
         self.backup.mkdir()
         self.calls=[]
+        self.relay_running=True
+        self.stop_relay_with_input=False
+        self.fail_relay_start=False
         self.db_patch=patch.object(update,"DB",self.db)
         # The synthetic fixture bypasses the production UID transition.
         original=update.connection
@@ -55,6 +58,13 @@ class UpdateTests(unittest.TestCase):
         patch("sys.argv",["update","--install"]).start()
     def service(self, action, name=update.SERVICE):
         self.calls.append((name,action))
+        if name==update.RELAY:
+            if action=="status": return self.relay_running
+            if action=="start":
+                self.relay_running=not self.fail_relay_start
+                return self.relay_running
+        if name==update.SERVICE and action=="stop" and self.stop_relay_with_input:
+            self.relay_running=False
         return True
     def mode(self):
         with sqlite3.connect(self.db) as db:
@@ -66,6 +76,34 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.mode(),("running",1))
         self.assertEqual([c for c in self.calls if c[1] in ("stop","start")],
                          [(update.SERVICE,"stop"),(update.SERVICE,"start")])
+    def test_openrc_dependent_relay_restored_after_success(self):
+        self.stop_relay_with_input=True
+        update.main()
+        self.assertTrue(self.relay_running)
+        self.assertEqual(self.mode(),("running",1))
+        self.assertEqual([c for c in self.calls if c[1] in ("stop","start")],
+                         [(update.SERVICE,"stop"),(update.SERVICE,"start"),
+                          (update.RELAY,"start")])
+    def test_previously_stopped_relay_not_started(self):
+        self.relay_running=False
+        update.main()
+        self.assertFalse(self.relay_running)
+        self.assertNotIn((update.RELAY,"start"),self.calls)
+    def test_rollback_restores_previously_running_relay(self):
+        self.stop_relay_with_input=True
+        with patch.object(update,"wait_healthy",side_effect=[False,True]):
+            with self.assertRaises(update.Stop): update.main()
+        self.assertEqual(self.module.read_bytes(),b"old")
+        self.assertTrue(self.relay_running)
+        self.assertEqual(self.mode(),("running",0))
+    def test_relay_failure_reports_incomplete_without_undoing_source(self):
+        self.stop_relay_with_input=True
+        self.fail_relay_start=True
+        with self.assertRaisesRegex(update.Stop,"relay failed to restart"):
+            update.main()
+        self.assertEqual(self.module.read_bytes(),b"new")
+        self.assertEqual(self.mode(),("running",1))
+        self.assertFalse(self.relay_running)
     def test_unknown_preimage_stops_before_service_or_pause(self):
         self.module.write_bytes(b"unknown")
         with self.assertRaises(update.Stop): update.main()

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Update only the reviewed Gen Two research controller module.
 
-Explicit operator run; no change to GPU worker, router, tunnels or source data.
+Explicit operator run; preserve GPU worker, router, existing relay state and source data.
 """
 import argparse
 import contextlib
@@ -24,6 +24,7 @@ URL = ("https://raw.githubusercontent.com/drkevorkian/SirusSofts/"
 BEFORE = "dcda783bbf4b4e9e9920588d550a2a77493ef1b1f9ad818a697132ef466421c0"
 AFTER = "ab8c1f10ab76585cd6550def7ddf7ed698c7621276ad50006be8fd75b594e0c3"
 SERVICE = "sirus-ai-input"
+RELAY = "sirus-ai-research-tunnel"
 DB = Path("/var/lib/sirus-ai-dual/input.sqlite3")
 INIT = Path("/etc/init.d") / SERVICE
 MAX_SOURCE = 256 * 1024
@@ -187,8 +188,10 @@ def main():
     candidate=fetch()
     if not service("status") or not service("status","sirus-ai-nvidia") or not healthy():
         raise Stop("Existing input/NVIDIA health not verified; no changes made.")
+    relay_was_running=service("status",RELAY)
     original,stamp=pause(DB)
     backup=None; stopped=False; swapped=False; succeeded=False
+    restart_attempted=False
     try:
         print("Waiting for active research and chat work to drain...",flush=True)
         deadline=time.monotonic()+240
@@ -202,6 +205,7 @@ def main():
         (backup/module.name).write_bytes(before)
         st=module.stat()
         print("Source recovery backup:",backup,flush=True)
+        restart_attempted=True
         if not service("stop"):
             stopped=not service("status")
             raise Stop("Could not stop input service.")
@@ -224,7 +228,19 @@ def main():
             service("start")
             if not wait_healthy():
                 print("STOP: previous input service recovery needs operator review.")
-        restore(DB,original,stamp,scan=succeeded)
+        try:
+            restore(DB,original,stamp,scan=succeeded)
+        finally:
+            # OpenRC may stop its dependent reverse SSH relay when the input
+            # service is stopped. Restore only the exact previously active
+            # service, including after rollback; never start a disabled relay.
+            if restart_attempted and relay_was_running:
+                if not service("status",RELAY):
+                    if not service("status") or not healthy():
+                        raise Stop("Input health unverified; prior research relay needs operator review.")
+                    if not service("start",RELAY) or not service("status",RELAY):
+                        raise Stop("Prior research relay failed to restart; check its OpenRC status.")
+                print("PASS: prior private research relay service running; website reachability not tested.")
     print("PASS: updated research scheduler; input health verified; NVIDIA worker untouched.")
     if original=="running":
         print("PASS: prior research running mode restored; inventory retry requested.")
