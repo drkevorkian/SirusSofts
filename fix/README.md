@@ -1,5 +1,5 @@
 # Sirus IP refresh
-A dedicated OpenSSH listener on TCP 22422 lets an explicitly enrolled local
+A dedicated IPv4-only OpenSSH listener on TCP 22422 lets an explicitly enrolled local
 Linux controller refresh only its own public IPv4 allowlist for normal TCP 22.
 It does not open port 22 to the internet, share Sentinel keys, allow root
 login, run a caller-supplied command, or forward connections. No public IP or
@@ -22,8 +22,11 @@ On the Ubuntu target (root, existing PuTTY or independent IONOS console),
 clone the same reviewed branch. Run `bash fix/ip-server.sh --plan`. Verify
 the hostname, then separately run `bash fix/ip-server.sh --install`, provide
 the target-specific client public key and confirm the explicit prompt.
-The normal SSH session is not restarted. The installer prints the new
-dedicated server PUBLIC host key; transfer this to the local controller using
+The installer validates the dedicated host key, effective SSH configuration
+and sudo rule in a private temporary staging directory before creating host
+objects. It does not restart normal SSH or change port-22 rules during
+installation. The installer prints the dedicated server PUBLIC host key and
+fingerprint; transfer this to the local controller using
 the already trusted console.
 
 On the same controller: `bash fix/ip-client.sh enroll sirussofts.org`, enter
@@ -65,8 +68,15 @@ ordinary SSH is proven with a managed address. Refresh acknowledgment alone
 is not proof of successful ordinary SSH login.
 
 ## Stop/recovery
-If installation fails, do not repeatedly rerun it or alter main sshd.
-Leave the working console open. To disable this dedicated listener:
+If installation fails after creating dedicated objects, the transaction tries
+to disable its own service, remove only its uniquely verified tagged IPv4
+transport rule, and remove only objects it created. An uncertain account,
+firewall state, or replaced object stops automatic rollback. Hard termination
+(e.g. SIGKILL or power loss) can also leave partial state. A new plan refuses
+existing objects instead of overwriting them. If the result says rollback
+incomplete, retain the working console and inspect only the dedicated
+service and tagged rule; do not repeatedly rerun or alter main sshd.
+To disable this dedicated listener:
 `systemctl disable --now sirus-ip-sync`. Inspect `ufw status numbered`
 and remove only the transport rule tagged sirus-ip-sync-transport if it was
 created by this installer. Keep existing port-22 access intact.
@@ -74,6 +84,7 @@ Do not remove a legacy or managed port-22 entry until new login is proven.
 
 Offline tests: `python3 -B fix/test-ip-sync.py` and
 `python3 -B fix/test-ip-client.py` (temporary keys, mocked network and cron),
-shell syntax checks, and
+`python3 -B fix/test-ip-install.py` (temporary relocated host, mocked service,
+account and firewall operations; real key generation), shell syntax checks, and
 `sshd -T` with disposable key. Ubuntu UFW/systemd and local cron native
 acceptance is still required; no live firewall changes were performed by tests.

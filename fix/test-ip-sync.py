@@ -1,5 +1,7 @@
 import importlib.util
 import unittest
+import os
+import tempfile
 from pathlib import Path
 
 spec=importlib.util.spec_from_file_location("refresh", Path(__file__).with_name("ip-apply.py"))
@@ -41,6 +43,17 @@ class Test(unittest.TestCase):
     def test_manual_new(self):
         f=Fake([("8.8.8.8",True),("9.9.9.9",False)])
         m.refresh("9.9.9.9",f); self.assertEqual(f.rows,[("9.9.9.9",False)])
+    def test_unsafe_lock_permissions_and_links(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"lock"
+            fd=os.open(p,os.O_CREAT|os.O_RDWR,0o600)
+            with os.fdopen(fd,"r+") as f:
+                m.require_safe_lock(f)
+                p.chmod(0o644)
+                with self.assertRaises(RuntimeError): m.require_safe_lock(f)
+                p.chmod(0o600)
+                os.link(p,Path(d)/"alias")
+                with self.assertRaises(RuntimeError): m.require_safe_lock(f)
     def test_inactive(self):
         with self.assertRaises(RuntimeError): m.parse("Status: inactive")
 if __name__=="__main__": unittest.main()

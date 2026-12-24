@@ -5,6 +5,7 @@ import ipaddress
 import os
 import re
 import subprocess
+import stat
 import sys
 
 TAG = "sirus-ip-sync"
@@ -58,13 +59,20 @@ def refresh(ip, run=run_ufw):
         raise RuntimeError("postcondition failed")
     return "PASS SSH address current"
 
+def require_safe_lock(lock):
+    st = os.fstat(lock.fileno())
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+            or st.st_nlink != 1 or st.st_mode & 0o077):
+        raise RuntimeError("unsafe refresh lock")
+
 def main():
     if os.geteuid() != 0 or len(sys.argv) != 1:
         raise ValueError("root, no arguments")
     ip = ipv4(sys.stdin.readline(64).strip())
-    fd = os.open("/run/lock/sirus-ip-sync.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
+    fd = os.open("/run/lock/sirus-ip-sync.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR, 0o600)
     with os.fdopen(fd, "r+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        require_safe_lock(lock)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         print(refresh(ip))
 
 if __name__ == "__main__":
