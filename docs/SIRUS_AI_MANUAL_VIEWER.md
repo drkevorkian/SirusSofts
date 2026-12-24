@@ -13,7 +13,10 @@ Gentoo dashboard bridge, CMS and Ubuntu AI frontend upgraders pass**.
   "View entire manual".
 - The dedicated full-manual viewer at
   \`/Gentoo/AI/manual.html?sha=<sha256>&page=<page>\`
-  displays one rendered JPEG at a time with next/previous/page selection.
+  displays a continuously scrollable, virtualized sequence of rendered JPEG pages
+  with next/previous and direct page selection. Only a bounded nearby page window
+  is retained and at most two image requests are active. Failed renders pause
+  automatic loading until the administrator chooses Retry page.
   There are **no raw PDF downloads, PDF.js binary URL, browser PDF plugin,
   print buttons or file download buttons** in this implementation.
 - Image viewing is not copy-proof: screenshots and client-side image saving

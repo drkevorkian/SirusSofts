@@ -210,3 +210,16 @@
  .topbar .titleline p{font-size:10px}
  .topbar .mobile-chat-list-button{margin-left:0}
 }
+
+/* Continuous image-only manual reader; bounded virtual page window. */
+.manual-reader .manual-main{margin:12px auto 20px}
+.manual-scroll{height:max(280px,calc(100dvh - 205px));overflow:auto;scroll-behavior:auto;overflow-anchor:none;overscroll-behavior:contain;background:#101c2c;border:1px solid #2b4058;border-radius:10px}
+.manual-scroll:focus-visible{outline:2px solid #67b9ff}
+.manual-virtual-page{display:flex;flex-direction:column;align-items:center;padding:10px 12px;gap:8px;overflow:hidden;border-bottom:1px solid #2b4058}
+.manual-virtual-page h2{font-size:13px;font-weight:normal;color:#a6c5de;margin:0;flex:none}
+.manual-virtual-image{position:relative;display:grid;place-items:center;flex:1;min-height:0;width:100%;overflow:hidden}
+.manual-virtual-image img{position:absolute;inset:0;margin:auto;display:block;max-width:100%;max-height:100%;object-fit:contain;background:white;box-shadow:0 4px 18px #0006}
+.manual-virtual-image img[hidden]{display:none}
+.manual-placeholder{color:#8cb4d0;text-align:center;font-size:13px}
+#manualStatus{min-height:1.5em;margin:6px 0;text-align:center;color:#9cb9d3}
+@media(max-width:640px){.manual-scroll{height:max(260px,calc(100dvh - 245px))}.manual-virtual-page{padding:8px 4px}}

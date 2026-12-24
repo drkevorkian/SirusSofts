@@ -24,12 +24,15 @@
       <button type="submit">Go</button>
     </form>
     <button id="nextPage" type="button">Next →</button>
+    <button id="retryPage" type="button" hidden>Retry page</button>
   </div>
   <p id="manualStatus" role="status" aria-live="polite"></p>
-  <div class="manual-page-frame">
-    <img id="manualImage" alt="Rendered source manual page" hidden>
+  <div id="manualScroll" class="manual-scroll" tabindex="0" aria-label="Scrollable approved manual pages">
+    <div id="manualTop" aria-hidden="true"></div>
+    <div id="manualPages"></div>
+    <div id="manualBottom" aria-hidden="true"></div>
   </div>
-  <p class="reader-notice">Pages are rendered on Gentoo and displayed individually.
+  <p class="reader-notice">Scroll through the manual or jump to any page. Nearby pages render on Gentoo as needed.
     The original PDF is never delivered to your browser. Visible pages can still
     be captured or copied; web viewing cannot prevent that completely.</p>
 </main>
