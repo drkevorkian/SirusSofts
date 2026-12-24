@@ -148,6 +148,10 @@ def report_groups(db, groups):
 
 
 def do_action(db, action, *, request_id="", state="", result=None, error="", groups=None):
+    if action == "bootstrap-status":
+        pending=db.execute("""SELECT COUNT(*) FROM cms_source_deploy_requests
+                     WHERE host='ubuntu-primary' AND state IN ('queued','running','interrupted')""").fetchone()[0]
+        return {"ok":True,"pending":pending}
     if action == "report-groups":
         return report_groups(db,groups)
     if action == "backup":
@@ -175,7 +179,7 @@ def do_action(db, action, *, request_id="", state="", result=None, error="", gro
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("recover", "next", "finish", "backup", "cleanup-backup", "report-groups"))
+    parser.add_argument("action", choices=("recover", "next", "finish", "backup", "cleanup-backup", "report-groups", "bootstrap-status"))
     parser.add_argument("--request-id", default="")
     parser.add_argument("--state", default="")
     args = parser.parse_args()

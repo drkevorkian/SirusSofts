@@ -135,7 +135,7 @@ def process_one(db, *, loader=load_release, restorer=release_from_backup,
 def database_helper(action, *, request_id="", state="", result=None, error="",
                     run=subprocess.run, groups=None):
     """Delegate ALL writeable CMS SQLite operations to the Hestia site owner."""
-    if action not in ("recover", "next", "finish", "backup", "cleanup-backup", "report-groups"):
+    if action not in ("recover", "next", "finish", "backup", "cleanup-backup", "report-groups", "bootstrap-status"):
         raise ReleaseError("Unsupported SQLite bridge operation")
     account = pwd.getpwnam("sirusweb")
     executable = Path(__file__).with_name("db_queue.py")

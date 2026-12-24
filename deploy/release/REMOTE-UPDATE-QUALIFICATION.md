@@ -26,7 +26,14 @@ before the controller becomes usable; it cannot install itself from the old
 read-only planner. Use the approved immutable source, exact installed baseline,
 private backups and health checks. Install the Ubuntu controller only after
 its native plan verifies the site, paths, permissions, schema and interpreter.
-Verify GitHub grouping and the authenticated browser. On Gen Two, inspect
+The new root-installed bootstrap-website.py --plan --commit EXACT_MAIN consumes
+independent fixed-source authority and the actual CMS and realtime baselines;
+--apply --commit EXACT_MAIN requires a local typed confirmation. It updates
+realtime first then the complete CMS group (including node-release.php), reuses
+existing backup, migration and health adapters and records interrupted intent.
+If CMS fails, its transaction restores previous code and the bootstrap
+attempts recovery of the preceding socket change; inspect journals before
+repeating any operation. Verify the authenticated browser after bootstrap. On Gen Two, inspect
 `install-remote-gentoo.sh --plan`, stage only after explicit approval, then
 locally enroll its public receipt key using `enroll-gentoo-ubuntu.sh --plan`
 and `--enroll` on Ubuntu. Enable the Gen Two services separately after

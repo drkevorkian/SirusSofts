@@ -10,6 +10,7 @@ python3 "$here/source_executor.py" --check
 python3 "$here/ubuntu_controller.py" --check
 python3 "$here/source_authority.py" --check
 python3 "$here/source_health.py" --check
+python3 "$here/bootstrap-website.py" --check
 python3 - "$here/source_executor.py" "$here/ubuntu_controller.py" "$here/source_authority.py" "$here/source_bundles.py" "$here/site_transaction.py" "$here/website_adapter.py" "$here/website_native.py" "$here/source_health.py" "$here/db_queue.py" <<'PY'
 import ast,sys
 for name in sys.argv[1:]:
@@ -25,7 +26,7 @@ db=/home/sirusweb/web/sirussofts.com/private/sirus-cms/data/cms.sqlite3
 nodes=/home/sirusweb/web/sirussofts.com/private/sirus-cms/nodes
 [[ -f "$db" && ! -L "$db" && -d "$nodes" && ! -L "$nodes" ]] ||
     fail 'Existing CMS database/nodes directory not available'
-python3 - "$db" <<'PY'
+runuser -u sirusweb -- python3 - "$db" <<'PY'
 import sqlite3,sys
 with sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True) as db:
     for table in ("cms_source_release_plans","cms_source_deploy_requests"):
@@ -33,7 +34,7 @@ with sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True) as db:
                           (table,)).fetchone():
             raise SystemExit("FAIL: CMS Release Planner schema is not deployed: "+table)
     pending=db.execute("""SELECT count(*) FROM cms_source_deploy_requests
-                          WHERE host='ubuntu-primary' AND state='queued'""").fetchone()[0]
+                          WHERE host='ubuntu-primary' AND state IN ('queued','running','interrupted')""").fetchone()[0]
     if pending:
         raise SystemExit("FAIL: existing queued deployments require review before enabling")
 print("PASS CMS deployment queue schema and no unattended pending operations")
@@ -44,7 +45,7 @@ unit=/etc/systemd/system/sirus-release-controller.service
 if [[ -f "$unit" ]] && ! cmp -s "$unit" "$here/sirus-release-controller.service"; then
     fail 'Installed systemd unit differs from reviewed template'
 fi
-for script in source_executor.py ubuntu_controller.py db_queue.py source_authority.py source_bundles.py site_transaction.py website_adapter.py website_native.py source_health.py; do
+for script in source_executor.py ubuntu_controller.py db_queue.py source_authority.py source_bundles.py site_transaction.py website_adapter.py website_native.py source_health.py bootstrap-website.py; do
     if [[ -e "$target/$script" || -L "$target/$script" ]]; then
         [[ -f "$target/$script" && ! -L "$target/$script" &&
            "$(stat -c %U:%G "$target/$script")" == root:root ]] ||
@@ -107,7 +108,7 @@ install -d -m 0755 -o root -g root /usr/local/libexec
 install -d -m 0755 -o root -g root "$target"
 install -d -m 0700 -o root -g root /var/lib/sirussofts
 install -d -m 0700 -o root -g root /var/lib/sirussofts/source-releases
-for script in source_executor.py ubuntu_controller.py db_queue.py source_authority.py source_bundles.py site_transaction.py website_adapter.py website_native.py source_health.py; do
+for script in source_executor.py ubuntu_controller.py db_queue.py source_authority.py source_bundles.py site_transaction.py website_adapter.py website_native.py source_health.py bootstrap-website.py; do
     file="$target/$script"
     if [[ -f "$file" ]]; then
         cp -p "$file" "$file.before-controller-$(date +%s)"
