@@ -120,9 +120,9 @@ for script in source_executor.py ubuntu_controller.py db_queue.py source_authori
         cp -p "$file" "$file.before-controller-$(date +%s)"
     fi
     # Only the DB helper runs as sirusweb. Root owns every deployed script.
-    mode=0700
-    [[ "$script" == db_queue.py || "$script" == source_authority.py || "$script" == source_bundles.py || "$script" == source_health.py ]] && mode=0755
-    install -m "$mode" -o root -g root "$here/$script" "$file"
+    file_mode=0700
+    [[ "$script" == db_queue.py || "$script" == source_authority.py || "$script" == source_bundles.py || "$script" == source_health.py ]] && file_mode=0755
+    install -m "$file_mode" -o root -g root "$here/$script" "$file"
 done
 if [[ ! -f "$unit" ]]; then
     install -m 0644 -o root -g root "$here/sirus-release-controller.service" "$unit"
