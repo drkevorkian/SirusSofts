@@ -1,0 +1,10 @@
+[Unit]
+Description=Sirus restricted SSH IP allowlist refresh
+After=network.target ssh.service
+[Service]
+Type=simple
+ExecStart=/usr/sbin/sshd -D -e -f /etc/ssh/sirus-ip-sync/sshd_config
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
