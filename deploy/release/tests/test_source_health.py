@@ -32,3 +32,20 @@ class HealthTests(unittest.TestCase):
         sha=hashlib.sha256(b"trusted asset").hexdigest()
         self.assertFalse(health.verify("CMS:website",receipt,sha))
         self.assertFalse(health.verify("AI:frontend",receipt,sha))
+
+    def test_actual_in_place_cms_login(self):
+        login=(b'<div class="admin-panel login-panel"><form method="post" action="/admin/login">'
+               b'<input type="hidden" name="next" value="">'
+               b'<input type="hidden" name="csrf" value="'+b'a'*64+b'">'
+               b'<input type="hidden" name="action" value="login">'
+               b'<input name="username" required><input name="password" type="password" required>'
+               b'</form></div>')
+        def reader(url):
+            if url==health.ROUTES["cms_admin"]:return 200,login,""
+            return self.reader(url)
+        self.assertTrue(health.check(reader)["routes"]["cms_admin"]["protected"])
+        for body in (login+b'<input data-live-csrf>', login+b'<form></form>',
+                     login.replace(b'/admin/login',b'/admin/updates'),
+                     login.replace(b'name="password"',b'name="other"'),
+                     login.replace(b'a'*64,b'bad'), login+b'check_source_updates'):
+            self.assertFalse(health.login_only(body))

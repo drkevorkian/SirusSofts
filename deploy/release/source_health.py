@@ -5,6 +5,8 @@ This service is non-root, uses no cookies or secrets, and never posts or runs
 inference. The root executor verifies freshness and deployed asset hashes.
 """
 import hashlib
+from html.parser import HTMLParser
+import re
 import json
 import os
 from pathlib import Path
@@ -44,6 +46,66 @@ def get(url):
         return 0,b"",""
 
 
+class LoginPage(HTMLParser):
+    """Recognize only the existing anonymous CMS sign-in form."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.forms=[]
+        self.active=None
+        self.bad=False
+        self.panel=False
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if len(a)!=len(attrs):
+            self.bad=True
+        if "login-panel" in (a.get("class") or "").split():
+            self.panel=True
+        if any(k in a for k in ("data-live-csrf","data-admin-release","data-source-release")):
+            self.bad=True
+        if tag=="form":
+            if self.active is not None:self.bad=True
+            self.active=(a,{})
+        elif tag=="input":
+            if self.active is None:
+                self.bad=True;return
+            name=a.get("name")
+            if not name or name in self.active[1]:self.bad=True
+            self.active[1][name]=a
+        elif tag in ("iframe","object","embed"):
+            self.bad=True
+    def handle_endtag(self,tag):
+        if tag=="form":
+            if self.active is None:self.bad=True;return
+            self.forms.append(self.active)
+            self.active=None
+
+def login_only(body):
+    if not isinstance(body,bytes) or not 0<len(body)<=MAX_HTTP:
+        return False
+    try:
+        page=LoginPage();page.feed(body.decode("utf-8"));page.close()
+        if page.bad or page.active is not None or not page.panel or len(page.forms)!=1:
+            return False
+        form,fields=page.forms[0]
+        if form.get("method","").lower()!="post" or form.get("action")!="/admin/login":
+            return False
+        if set(fields)!={"next","csrf","action","username","password"}:
+            return False
+        return (fields["action"].get("type")=="hidden" and fields["action"].get("value")=="login"
+                and fields["next"].get("type")=="hidden"
+                and fields["csrf"].get("type")=="hidden"
+                and bool(re.fullmatch(r"[0-9a-f]{64}",fields["csrf"].get("value") or ""))
+                and fields["username"].get("type","text")=="text"
+                and "required" in fields["username"]
+                and fields["password"].get("type")=="password"
+                and "required" in fields["password"]
+                and not any(marker in body for marker in
+                           (b"check_source_updates",b"check_package_updates",b"data-live-csrf",
+                            b"approve_source_release",b"apply_source_release",b"rollback_source_release")))
+    except (UnicodeError,ValueError,TypeError):
+        return False
+
+
 def check(reader=get,*,now=None):
     now=int(time.time()) if now is None else int(now)
     results={}
@@ -56,7 +118,7 @@ def check(reader=get,*,now=None):
             item["expected_brand"]=status==200 and b"SirusSofts" in body
         if name=="cms_admin":
             item["protected"]=status in (401,403) or (status in (301,302,303,307,308)
-                and loc in ("/admin/login","https://sirussofts.com/admin/login"))
+                and loc in ("/admin/login","https://sirussofts.com/admin/login")) or (status==200 and login_only(body))
         if name=="ai_health":
             try:
                 info=json.loads(body)
