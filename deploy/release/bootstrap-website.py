@@ -21,7 +21,7 @@ import time
 from source_authority import AUTHORITY,ACCOUNT,MAX_MANIFEST,read_private,load_component
 from source_bundles import HEX40
 from source_executor import ALLOWED,BACKUPS,LOCK,Release,ReleaseError,apply,rollback,release_from_backup,check_host,ensure_regular,digest
-from website_native import group_inventory,execute_native,runtime_for
+from website_native import group_inventory,execute_native,runtime_for,DB_BACKUPS
 from site_transaction import record,rollback_group
 from ubuntu_controller import database_helper
 
@@ -120,6 +120,33 @@ def transaction(commit,plan,*,journal=JOURNAL,backups=BACKUPS,group_handler=exec
         raise
 
 
+
+def reconcile_unstarted_cms(previous,plan,*,journal=JOURNAL,backups=BACKUPS,
+                            db_backups=DB_BACKUPS,socket_health=current_socket_healthy,
+                            cms_health=current_cms_healthy,queue=database_helper):
+    """Only clear a confirmed rollback before any CMS staging or DB work."""
+    if not previous or previous.get("state")!="recovery-required" or previous.get("socket_restored") is not True:
+        raise ReleaseError("No confirmed pre-CMS bootstrap rollback")
+    ident=previous.get("cms_id")
+    if not isinstance(ident,str) or len(ident)!=32 or any(c not in "0123456789abcdef" for c in ident):
+        raise ReleaseError("Invalid CMS recovery identifier")
+    for artifact in (backups/ident,db_backups/(ident+".sqlite3"),db_backups/(ident+".sqlite3.partial")):
+        if artifact.exists() or artifact.is_symlink():
+            raise ReleaseError("CMS or database transaction evidence exists; review locally")
+    if (previous["cms"]["baseline_sha256"]!=plan["cms"]["baseline_sha256"]
+            or previous["socket"]["baseline_sha256"]!=plan["socket"]["baseline_sha256"]):
+        raise ReleaseError("Installed source does not match pre-bootstrap baseline")
+    if socket_health() is not True or cms_health(queue) is not True:
+        raise ReleaseError("Restored service health not independently verified")
+    retained=backups/("bootstrap-recovered-"+ident+".json")
+    if retained.exists() or retained.is_symlink():
+        raise ReleaseError("Prior recovery archive exists; review locally")
+    record(retained,previous)
+    state=dict(previous,state="rolled_back",reconciled_at=int(time.time()),recovery_archive=retained.name)
+    record(journal,state)
+    return state
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--check",action="store_true")
@@ -127,20 +154,29 @@ def main():
     modes=p.add_mutually_exclusive_group()
     modes.add_argument("--plan",action="store_true")
     modes.add_argument("--apply",action="store_true")
+    modes.add_argument("--recover",action="store_true")
     args=p.parse_args()
     if args.check:print("PASS guarded local website bootstrap");return
-    if os.geteuid()!=0 or not args.commit or not (args.plan or args.apply):
+    if os.geteuid()!=0 or not args.commit or not (args.plan or args.apply or args.recover):
         raise ReleaseError("Root console and exact commit required")
     check_host(HOST)
-    if args.apply and (not os.isatty(0) or not os.isatty(1)):
+    if (args.apply or args.recover) and (not os.isatty(0) or not os.isatty(1)):
         raise ReleaseError("Interactive root approval required")
     with os.fdopen(os.open(LOCK,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600),"rb") as locked:
         try:fcntl.flock(locked.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:raise ReleaseError("Another local release is active")
         previous=read_state()
-        if previous and previous.get("state")!="rolled_back":
+        if previous and previous.get("state")!="rolled_back" and not args.recover:
             raise ReleaseError("Existing bootstrap journal requires review or normal Update Center")
         plan=inspect(args.commit)
+        # Validate native ownership before installing anything, even in --plan.
+        runtime_for("CMS:website",{"id":"0"*32,"action":"verify"},database_helper)
+        if args.recover:
+            if input("Type RECOVER BOOTSTRAP: ")!="RECOVER BOOTSTRAP":
+                raise ReleaseError("Local recovery approval declined")
+            reconcile_unstarted_cms(previous,inspect(args.commit))
+            print("PASS previous bootstrap baseline and health verified; prior journal retained.")
+            return
         print("Reviewed source commit:",args.commit)
         print("CMS baseline:",plan["cms"]["baseline_sha256"],"target:",plan["cms"]["target_sha256"])
         print("Realtime baseline:",plan["socket"]["baseline_sha256"],"target:",plan["socket"]["target_sha256"])

@@ -51,3 +51,20 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(db_queue.do_action(db,"bootstrap-status"),{"ok":True,"pending":2})
         self.assertEqual(db.execute("SELECT COUNT(*) FROM cms_source_deploy_requests WHERE state='queued'").fetchone()[0],2)
         db.close()
+
+    def test_reconcile_confirmed_pre_cms_failure_preserves_journal(self):
+        with self.assertRaises(m.ReleaseError):
+            self.run_tx(lambda *a,**k: (_ for _ in ()).throw(m.ReleaseError("fixture")))
+        old=json.loads(self.j.read_text())
+        kwargs=dict(journal=self.j,backups=self.root,db_backups=self.root,
+                    socket_health=lambda:True,cms_health=lambda q:True)
+        altered={**self.plan,"socket":{**self.plan["socket"],"baseline_sha256":"f"*64}}
+        with self.assertRaises(m.ReleaseError):m.reconcile_unstarted_cms(old,altered,**kwargs)
+        (self.root/old["cms_id"]).mkdir()
+        with self.assertRaises(m.ReleaseError):m.reconcile_unstarted_cms(old,self.plan,**kwargs)
+        (self.root/old["cms_id"]).rmdir()
+        with self.assertRaises(m.ReleaseError):
+            m.reconcile_unstarted_cms(old,self.plan,**{**kwargs,"cms_health":lambda q:False})
+        result=m.reconcile_unstarted_cms(old,self.plan,**kwargs)
+        self.assertEqual(result["state"],"rolled_back")
+        self.assertEqual(json.loads((self.root/result["recovery_archive"]).read_text()),old)

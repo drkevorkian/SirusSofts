@@ -2,6 +2,7 @@
 from a request. Source, approvals and actual service health are independent.
 """
 import hashlib
+import grp
 import os
 from pathlib import Path
 import pwd
@@ -76,6 +77,12 @@ def snapshot_database(request_id, queue, *, web_uid, root=DB_BACKUPS, db_dir=DB_
     return target
 
 
+def validate_root(info,uid,allowed):
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid!=uid
+            or info.st_gid not in allowed or info.st_mode&0o022):
+        raise BundleError("Installed website location ownership or mode differs")
+
+
 def runtime_for(group,request,queue):
     if os.geteuid()!=0 or group not in LOCATIONS:
         raise BundleError("Website updater requires local root controller")
@@ -83,8 +90,13 @@ def runtime_for(group,request,queue):
     root=LOCATIONS[group]
     info=root.lstat()
     uid,gid=(web.pw_uid,web.pw_gid) if group=="CMS:website" else (0,0)
-    if not stat.S_ISDIR(info.st_mode) or (info.st_uid,info.st_gid)!=(uid,gid):
-        raise BundleError("Installed website location ownership differs")
+    # Hestia's public_html is site-owner:www-data (751); managed app
+    # entries remain site-owner:primary group. Never chown the web root.
+    allowed={gid}
+    if group=="CMS:website":
+        try:allowed.add(grp.getgrnam("www-data").gr_gid)
+        except KeyError:pass
+    validate_root(info,uid,allowed)
     # Require real interpreter syntax checks rather than silently skipping.
     commands={".php":("/usr/bin/php8.3","-n","-l"),
               ".js":("/usr/bin/node","--check","-"),
