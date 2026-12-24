@@ -30,7 +30,7 @@ class Test(unittest.TestCase):
         with self.assertRaises(RuntimeError): m.refresh("9.9.9.9",f)
         self.assertEqual(f.rows,[("8.8.8.8",True)])
     def test_bad_input(self):
-        for value in ("0.0.0.0","127.0.0.1","192.168.1.1","0.0.0.0/0","8.8.8.8;id"):
+        for value in ("0.0.0.0","127.0.0.1","192.168.1.1","0.0.0.0/0","8.8.8.8;id","224.0.0.1","239.1.1.1","240.0.0.1"):
             f=Fake([])
             with self.assertRaises(ValueError): m.refresh(value,f)
             self.assertEqual(f.calls,[])

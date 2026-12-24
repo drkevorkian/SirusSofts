@@ -12,12 +12,12 @@ RULE = re.compile(r"^\s*\[\s*\d+\]\s+22/tcp\s+ALLOW IN\s+([0-9.]+)(?:\s+#\s*(.*)
 
 def ipv4(value):
     addr = ipaddress.IPv4Address(value)
-    if not addr.is_global:
+    if not addr.is_global or addr.is_multicast or addr.is_reserved:
         raise ValueError("not a public IPv4 address")
     return str(addr)
 
 def parse(status):
-    if not status.startswith("Status: active"):
+    if not status.splitlines() or status.splitlines()[0] != "Status: active":
         raise RuntimeError("UFW not active")
     rows = []
     for line in status.splitlines():
