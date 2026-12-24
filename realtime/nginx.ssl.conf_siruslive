@@ -6,6 +6,7 @@ location = /admin/live-socket {
     proxy_set_header Host $host;
     proxy_set_header Origin $http_origin;
     proxy_set_header Upgrade $http_upgrade;
+    proxy_pass_header Upgrade;
     proxy_set_header Connection "upgrade";
     proxy_connect_timeout 3s;
     proxy_read_timeout 630s;
