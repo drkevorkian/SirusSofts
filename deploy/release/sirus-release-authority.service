@@ -1,0 +1,26 @@
+[Unit]
+Description=Independent fixed-source GitHub release authority
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sirusrelease
+Group=sirusrelease
+UMask=0077
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/sirus-release/source_authority.py
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sirus-release-authority
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=128M
+LimitNOFILE=32
+TimeoutStartSec=90

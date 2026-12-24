@@ -152,6 +152,31 @@ def snapshot(root=ROOT):
                 except sqlite3.OperationalError:
                     pass
                 try:
+                    groups = db.execute("""SELECT group_name,commit_sha,target_sha256,
+                                             baseline_sha256,checked_at
+                                      FROM cms_source_group_inventory
+                                      ORDER BY group_name LIMIT 2""")
+                    valid=[]
+                    for raw in groups:
+                        row=dict(raw)
+                        if (row["group_name"] not in ("CMS:website","AI:frontend")
+                                or not isinstance(row["commit_sha"],str)
+                                or not re.fullmatch(r"[a-f0-9]{40}",row["commit_sha"])
+                                or any(not isinstance(row[key],str) or not re.fullmatch(r"[a-f0-9]{64}",row[key])
+                                       for key in ("target_sha256","baseline_sha256"))
+                                or not isinstance(row["checked_at"],int)
+                                or not -5 <= int(time.time())-row["checked_at"] <= 180):
+                            continue
+                        valid.append(row)
+                        commit=row["commit_sha"]
+                        if not any(c.get("commit")==commit for c in data["source"]["candidates"]):
+                            data["source"]["candidates"].insert(0,{"commit":commit,
+                                "message":"Independently verified website group"})
+                    data["source"]["groups"]=valid
+                    data["source"]["candidates"]=data["source"]["candidates"][:3]
+                except sqlite3.OperationalError:
+                    pass
+                try:
                     queued = db.execute("""SELECT id,plan_id,host,action,state,
                                             created_at,updated_at,error,result_json
                                       FROM cms_source_deploy_requests
@@ -164,6 +189,51 @@ def snapshot(root=ROOT):
                         except (TypeError, ValueError):
                             item["result"] = {}
                         data["deployment_requests"].append(item)
+                except sqlite3.OperationalError:
+                    pass
+                try:
+                    remote = db.execute("""SELECT id,host,source_path,commit_sha,target_sha256,
+                        baseline_sha256,state,created_at,approved_at FROM cms_remote_release_plans
+                        ORDER BY created_at DESC,id DESC LIMIT 30""")
+                    data["release_plans"].extend(dict(row,remote=True) for row in remote)
+                    data["release_plans"].sort(key=lambda row:(row["created_at"],row["id"]),reverse=True)
+                    data["release_plans"]=data["release_plans"][:30]
+                    requests=db.execute("""SELECT id,plan_id,host,action,state,created_at,
+                        updated_at,error,result_json FROM cms_remote_release_requests
+                        ORDER BY created_at DESC,id DESC LIMIT 30""")
+                    for raw in requests:
+                        item=dict(raw)
+                        result=item.pop("result_json","{}")
+                        try:
+                            item["result"]=json.loads(result) if len(result)<=4096 else {}
+                        except (ValueError,TypeError):
+                            item["result"]={}
+                        data["deployment_requests"].append(item)
+                    data["deployment_requests"].sort(key=lambda row:(row["created_at"],row["id"]),reverse=True)
+                    data["deployment_requests"]=data["deployment_requests"][:30]
+                    inventory=db.execute("""SELECT host,component,commit_sha,target_sha256,
+                        baseline_sha256,checked_at FROM cms_remote_release_inventory
+                        ORDER BY host,component LIMIT 8""")
+                    valid=[]
+                    allowed={"gentoo-home":{"gentoo-node/client.py","gentoo-node/dashboard.py","JARVIS:runtime"},
+                             "ubuntu-org":{"ORG:gateway"}}
+                    for raw in inventory:
+                        row=dict(raw)
+                        if (row["component"] not in allowed.get(row["host"],set())
+                                or not isinstance(row["commit_sha"],str)
+                                or not re.fullmatch(r"[a-f0-9]{40}",row["commit_sha"])
+                                or any(not isinstance(row[key],str) or not re.fullmatch(r"[a-f0-9]{64}",row[key])
+                                       for key in ("target_sha256","baseline_sha256"))
+                                or not isinstance(row["checked_at"],int)
+                                or not -5<=int(time.time())-row["checked_at"]<=180):
+                            continue
+                        valid.append(row)
+                        commit=row["commit_sha"]
+                        if not any(c.get("commit")==commit for c in data["source"]["candidates"]):
+                            data["source"]["candidates"].insert(0,{"commit":commit,
+                                "message":"Enrolled host independently verified source"})
+                    data["source"]["remote_groups"]=valid
+                    data["source"]["candidates"]=data["source"]["candidates"][:3]
                 except sqlite3.OperationalError:
                     pass
             staging = root / "source_artifacts"

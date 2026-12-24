@@ -1,0 +1,8 @@
+#!/sbin/openrc-run
+description="Independent fixed GitHub source verifier"
+command="/usr/bin/python3"
+command_args="-B /opt/sirus-release/source_authority.py --host gentoo-home --loop"
+command_user="sirusrelease:sirusrelease"
+command_background=true
+pidfile="/run/sirus-release-authority.pid"
+depend() { need net; }

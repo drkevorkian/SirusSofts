@@ -319,10 +319,17 @@ def apply(release: Release, *, backup_root: Path = BACKUPS,
         record["state"] = "rollback_required"
         _atomic_json(journal, record)
         _atomic_replace(backup, release.destination)
-        run(release.restart, capture_output=True, text=True, timeout=30, check=False)
-        if digest(release.destination) == release.baseline_sha:
-            record["state"] = "rolled_back"
-            _atomic_json(journal, record)
+        restarted = run(release.restart, capture_output=True, text=True, timeout=30, check=False)
+        if restarted.returncode == 0 and digest(release.destination) == release.baseline_sha:
+            try:
+                run_health(release, run=run)
+            except (ReleaseError, OSError, subprocess.SubprocessError):
+                record["state"] = "rollback_service_failed"
+            else:
+                record["state"] = "rolled_back"
+        else:
+            record["state"] = "rollback_service_failed"
+        _atomic_json(journal, record)
         raise ReleaseError("Deployment failed and rollback was attempted: " +
                            type(exc).__name__) from None
     return record
@@ -356,6 +363,12 @@ def rollback(release: Release, *, backup_root: Path = BACKUPS,
         record["state"] = "rollback_service_failed"
         _atomic_json(journal, record)
         raise ReleaseError("Source restored but old service failed to restart")
+    try:
+        run_health(release, run=run)
+    except (ReleaseError, OSError, subprocess.SubprocessError):
+        record["state"] = "rollback_service_failed"
+        _atomic_json(journal, record)
+        raise ReleaseError("Source restored but old service is unhealthy") from None
     record["state"] = "rolled_back"
     _atomic_json(journal, record)
     return record

@@ -1,0 +1,8 @@
+#!/sbin/openrc-run
+description="Unprivileged release request and receipt delivery"
+command="/usr/bin/python3"
+command_args="-B /opt/sirus-release/remote_bridge.py"
+command_user="sirusbridge:sirusbridge"
+command_background=true
+pidfile="/run/sirus-remote-release-bridge.pid"
+depend() { need net; }

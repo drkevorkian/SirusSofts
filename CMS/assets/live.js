@@ -105,7 +105,9 @@
     if (controllerStatus) controllerStatus.textContent = controllerOnline
       ? "Ubuntu deployment controller: connected"
       : "Ubuntu deployment controller: offline (install/rollback disabled)";
-    const signature = JSON.stringify([plans,requests]);
+    const groups = Array.isArray(snapshot.source?.groups) ? snapshot.source.groups : [];
+    const remote = Array.isArray(snapshot.source?.remote_groups) ? snapshot.source.remote_groups : [];
+    const signature = JSON.stringify([plans,requests,controllerOnline,groups,remote]);
     if (signature === lastPlansSignature && mount.querySelector("table")) return;
     lastPlansSignature = signature;
     const csrf = document.querySelector("[data-live-csrf]")?.value || "";
@@ -128,8 +130,16 @@
       if (plan.state === "planned" || plan.state === "approved")
         actions.appendChild(releaseForm(plan, "cancel_source_release", csrf));
       if (plan.state === "approved") {
+        const isGroup = ["CMS:website", "AI:frontend"].includes(plan.source_path);
+        const groupReady = isGroup && groups.some(group => group.group_name === plan.source_path &&
+          group.commit_sha === plan.commit_sha && group.target_sha256 === plan.target_sha256 &&
+          group.baseline_sha256 === plan.baseline_sha256);
+        const isRemote = plan.remote === true && ["gentoo-home","ubuntu-org"].includes(plan.host);
+        const remoteStatus = remote.find(item => item.host === plan.host && item.component === plan.source_path);
+        const remoteReady = isRemote && remoteStatus && remoteStatus.commit_sha === plan.commit_sha &&
+          remoteStatus.target_sha256 === plan.target_sha256 && remoteStatus.baseline_sha256 === plan.baseline_sha256;
         const history = requests.filter(req => req.plan_id === plan.id);
-        const active = history.find(req => req.state === "queued" || req.state === "running");
+        const active = history.find(req => ["queued","running","delivered"].includes(req.state));
         const applied = history.some(req => req.action === "apply" && req.state === "done");
         const rolledBack = history.some(req => req.action === "rollback" && req.state === "done");
         const recent = history[0];
@@ -144,15 +154,25 @@
         } else if (rolledBack) {
           actions.prepend(element("p", "Rolled back to previous release"));
         } else {
-          actions.prepend(element("p", plan.staged_at ? "Approved and privately staged" : "Approved; awaiting staged source"));
+          actions.prepend(element("p", remoteReady ? "Approved enrolled remote revision" :
+            isRemote ? "Approved; waiting for matching enrolled host inventory" :
+            groupReady ? "Approved complete, independently verified website group" :
+            isGroup ? "Approved; awaiting current matching complete group" :
+            plan.staged_at ? "Approved and privately staged" : "Approved; awaiting staged source"));
         }
-        const supported = ["ubuntu-worker/worker.py", "realtime/server.py"].includes(plan.source_path);
+        const supported = isGroup || ["ubuntu-worker/worker.py", "realtime/server.py"].includes(plan.source_path);
         if (plan.host === "ubuntu-primary" && supported && !controllerOnline)
           actions.prepend(element("p", "Controller offline; installation disabled"));
+        if (isRemote && !active && recent?.state !== "interrupted") {
+          if (applied && !rolledBack && remoteStatus?.baseline_sha256 === plan.target_sha256)
+            actions.appendChild(releaseForm(plan, "request_source_rollback", csrf));
+          else if (!applied && remoteReady)
+            actions.appendChild(releaseForm(plan, "request_source_deploy", csrf));
+        }
         if (plan.host === "ubuntu-primary" && supported && !active && controllerOnline) {
           if (applied && !rolledBack && recent?.state !== "interrupted") {
             actions.appendChild(releaseForm(plan, "request_source_rollback", csrf));
-          } else if (!applied && plan.staged_at && recent?.state !== "interrupted") {
+          } else if (!applied && (groupReady || (!isGroup && plan.staged_at)) && recent?.state !== "interrupted") {
             actions.appendChild(releaseForm(plan, "request_source_deploy", csrf));
           }
         }
@@ -228,6 +248,25 @@
             installed === item.sha256 ? "Matches approved GitHub" :
             "Differs from approved GitHub — review";
           tr.appendChild(element("td", state));
+          body.appendChild(tr);
+        }
+        for (const group of source.groups || []) {
+          if (!["CMS:website","AI:frontend"].includes(group.group_name)) continue;
+          const tr = element("tr");
+          tr.appendChild(element("td","Ubuntu"));
+          tr.appendChild(element("td",group.group_name === "CMS:website" ?
+            "Complete CMS website" : "Complete AI frontend"));
+          tr.appendChild(element("td",group.target_sha256 === group.baseline_sha256 ?
+            "Matches independently verified GitHub" : "Complete group differs — review revision " +
+            String(group.commit_sha).slice(0,12)));
+          body.appendChild(tr);
+        }
+        for (const group of source.remote_groups || []) {
+          const tr=element("tr");
+          tr.appendChild(element("td",group.host || ""));
+          tr.appendChild(element("td",group.component || ""));
+          tr.appendChild(element("td",group.target_sha256 === group.baseline_sha256 ?
+            "Matches independently verified GitHub" : "Enrolled remote group differs — review"));
           body.appendChild(tr);
         }
         table.appendChild(body);

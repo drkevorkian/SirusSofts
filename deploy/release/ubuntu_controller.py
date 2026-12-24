@@ -6,6 +6,7 @@ The queue in CMS SQLite is a REQUEST, never arbitrary commands. Independently
 verifies source hashes, approved plan, host OS and exact destination allowlist.
 """
 import argparse
+import fcntl
 import json
 import os
 import pwd
@@ -17,9 +18,14 @@ import sys
 import time
 
 from source_executor import (
-    CMS_DB, ReleaseError, apply, check_host, load_release,
+    CMS_DB, LOCK, ReleaseError, apply, check_host, load_release,
     release_from_backup, rollback,
 )
+
+from source_authority import verify as verify_source_authority
+from source_bundles import PREFIXES, HEX40, HEX64
+from site_transaction import ID
+from website_native import execute_native, group_inventory
 
 RUNNING = True
 
@@ -127,9 +133,9 @@ def process_one(db, *, loader=load_release, restorer=release_from_backup,
 
 
 def database_helper(action, *, request_id="", state="", result=None, error="",
-                    run=subprocess.run):
+                    run=subprocess.run, groups=None):
     """Delegate ALL writeable CMS SQLite operations to the Hestia site owner."""
-    if action not in ("recover", "next", "finish"):
+    if action not in ("recover", "next", "finish", "backup", "cleanup-backup", "report-groups"):
         raise ReleaseError("Unsupported SQLite bridge operation")
     account = pwd.getpwnam("sirusweb")
     executable = Path(__file__).with_name("db_queue.py")
@@ -137,6 +143,12 @@ def database_helper(action, *, request_id="", state="", result=None, error="",
         raise ReleaseError("Trusted CMS queue helper is missing")
     args = ["/usr/bin/python3", "-B", str(executable), action]
     payload = None
+    if action in ("backup","cleanup-backup"):
+        if not isinstance(request_id,str) or not ID.fullmatch(request_id):
+            raise ReleaseError("Invalid private backup identifier")
+        args.extend(["--request-id",request_id])
+    if action == "report-groups":
+        payload=json.dumps({"groups":groups})
     if action == "finish":
         if (len(request_id) != 32 or any(ch not in "0123456789abcdef" for ch in request_id)
                 or state not in ("done", "failed")):
@@ -162,9 +174,34 @@ def database_helper(action, *, request_id="", state="", result=None, error="",
     return response
 
 
-def process_privileged(*, queue=database_helper, loader=load_release,
+def checked_plan(request, plan, *, now=None):
+    now=int(time.time()) if now is None else int(now)
+    if (not isinstance(plan,dict)
+            or plan.get("id")!=request["plan_id"] or plan.get("host")!=request["host"]
+            or plan.get("state")!="approved"
+            or not isinstance(plan.get("source_path"),str)
+            or not isinstance(plan.get("commit_sha"),str) or not HEX40.fullmatch(plan["commit_sha"])
+            or not isinstance(plan.get("target_sha256"),str) or not HEX64.fullmatch(plan["target_sha256"])
+            or not isinstance(plan.get("baseline_sha256"),str) or not HEX64.fullmatch(plan["baseline_sha256"])
+            or type(plan.get("approved_at")) is not int
+            or (request["action"]=="apply" and not 0<=now-plan["approved_at"]<=86400)):
+        raise ReleaseError("Invalid or expired unprivileged approval metadata")
+    return plan
+
+
+def load_authorized_release(host, ident, plan):
+    """A CMS approval is a request, not the independent source authority."""
+    release = load_release(host, ident, confirm_approval=False)
+    if (release.path!=plan["source_path"] or release.commit!=plan["commit_sha"]
+            or release.target_sha!=plan["target_sha256"] or release.baseline_sha!=plan["baseline_sha256"]):
+        raise ReleaseError("Independent staged release differs from unprivileged approval")
+    verify_source_authority(release.path, release.commit, release.target_sha)
+    return release
+
+
+def process_privileged(*, queue=database_helper, loader=None,
                        restorer=release_from_backup, installer=apply,
-                       undo=rollback):
+                       undo=rollback, group_handler=None, now=None):
     """One root-managed deployment with unprivileged persistence only."""
     response = queue("next")
     request = response.get("request")
@@ -173,20 +210,33 @@ def process_privileged(*, queue=database_helper, loader=load_release,
     if (not isinstance(request, dict)
             or request.get("host") != "ubuntu-primary"
             or request.get("action") not in ("apply", "rollback")
-            or not isinstance(request.get("plan_id"), str)
-            or not isinstance(request.get("id"), str)):
+            or not isinstance(request.get("plan_id"), str) or not ID.fullmatch(request["plan_id"])
+            or not isinstance(request.get("id"), str) or not ID.fullmatch(request["id"])):
         raise ReleaseError("Invalid request returned from unprivileged queue")
     state = "done"
     result = {}
     error = ""
     try:
-        if request["action"] == "apply":
-            release = loader("ubuntu-primary", request["plan_id"])
+        # Custom loader is used only by deterministic local fixtures. The real
+        # entry point always validates the metadata returned by the site owner.
+        plan = checked_plan(request,response.get("plan"),now=now) if loader is None else response.get("plan")
+        if isinstance(plan,dict) and plan.get("source_path") in PREFIXES:
+            if group_handler is None:
+                raise ReleaseError("Website dependency-group executor not enrolled")
+            result=group_handler(request,plan)
+        elif request["action"] == "apply":
+            release = (load_authorized_release("ubuntu-primary",request["plan_id"],plan)
+                       if loader is None else loader("ubuntu-primary",request["plan_id"]))
             result = installer(release)
         else:
             release = restorer("ubuntu-primary", request["plan_id"])
+            if loader is None and (release.path!=plan["source_path"]
+                    or release.commit!=plan["commit_sha"] or release.target_sha!=plan["target_sha256"]
+                    or release.baseline_sha!=plan["baseline_sha256"]):
+                raise ReleaseError("Rollback journal differs from approved request")
             result = undo(release)
-        if not isinstance(result, dict) or result.get("state") not in ("verified", "rolled_back"):
+        expected="verified" if request["action"]=="apply" else "rolled_back"
+        if not isinstance(result, dict) or result.get("state") != expected:
             raise ReleaseError("Executor returned an unverified deployment state")
     except Exception as exc:
         state = "failed"
@@ -219,8 +269,23 @@ def main():
     # The privileged worker MUST NOT open writable CMS SQLite connections:
     # doing so could create root-owned WAL/SHM files and break the website.
     database_helper("recover")
+    last_inventory=0
     while RUNNING:
-        process_privileged()
+        fd=os.open(LOCK,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,"rb") as locked:
+            try:
+                fcntl.flock(locked.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                if time.monotonic()-last_inventory>=60:
+                    last_inventory=time.monotonic()
+                    try:
+                        database_helper("report-groups",groups=group_inventory())
+                    except (ReleaseError,RuntimeError,OSError,KeyError,ValueError):
+                        print("Website group inventory not ready",flush=True)
+                process_privileged(group_handler=lambda request,plan:
+                    execute_native(request,plan,queue=database_helper))
         if args.once:
             break
         time.sleep(args.interval)

@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 if (!defined('SIRUS_CMS_BOOTSTRAPPED')) { http_response_code(404); exit; }
+require_once __DIR__.'/remote_releases.php';
 
 /**
  * A source release APPROVAL is NOT an installation command.
@@ -10,21 +11,23 @@ if (!defined('SIRUS_CMS_BOOTSTRAPPED')) { http_response_code(404); exit; }
 function cms_release_components(): array {
     return [
         'ubuntu-primary'=>[
+            'CMS:website'=>'Complete CMS website',
+            'AI:frontend'=>'Complete AI frontend',
             'CMS/app/admin.php'=>'CMS administration',
             'CMS/app/operations.php'=>'CMS infrastructure',
             'CMS/assets/live.js'=>'Live browser client',
             'ubuntu-worker/worker.py'=>'Ubuntu job worker',
             'realtime/server.py'=>'WebSocket daemon',
         ],
-        'gentoo-home'=>[
-            'gentoo-node/client.py'=>'Gentoo agent',
-            'gentoo-node/dashboard.py'=>'Gentoo dashboard',
-            'gentoo-node/tunnel.py'=>'Gentoo reverse tunnel',
+        'gentoo-home'=>cms_remote_components()['gentoo-home']+[
+            'gentoo-node/tunnel.py'=>'Gentoo reverse tunnel (review only)',
         ],
+        'ubuntu-org'=>cms_remote_components()['ubuntu-org'],
     ];
 }
 
 function cms_release_schema(PDO $db): void {
+    cms_remote_schema($db);
     $db->exec("CREATE TABLE IF NOT EXISTS cms_source_release_plans (
         id TEXT PRIMARY KEY,
         host TEXT NOT NULL CHECK(host IN ('ubuntu-primary','gentoo-home')),
@@ -51,6 +54,13 @@ function cms_release_schema(PDO $db): void {
         error TEXT NOT NULL DEFAULT '',
         result_json TEXT NOT NULL DEFAULT '{}'
     )");
+    $db->exec("CREATE TABLE IF NOT EXISTS cms_source_group_inventory (
+        group_name TEXT PRIMARY KEY CHECK(group_name IN ('CMS:website','AI:frontend')),
+        commit_sha TEXT NOT NULL,
+        target_sha256 TEXT NOT NULL,
+        baseline_sha256 TEXT NOT NULL,
+        checked_at INTEGER NOT NULL
+    )");
     $db->exec('CREATE INDEX IF NOT EXISTS cms_source_deploy_pending
                ON cms_source_deploy_requests(host,state,created_at)');
     $db->exec("CREATE TABLE IF NOT EXISTS cms_source_controller_health (
@@ -60,7 +70,26 @@ function cms_release_schema(PDO $db): void {
     )");
 }
 
-function cms_release_index(?int $now=null): array {
+function cms_release_group_inventory(PDO $db,?int $now=null): array {
+    $now??=time();
+    try{
+        $q=$db->prepare("SELECT group_name,commit_sha,target_sha256,baseline_sha256,checked_at
+                      FROM cms_source_group_inventory WHERE checked_at BETWEEN ? AND ?
+                      ORDER BY group_name LIMIT 2");
+        $q->execute([$now-180,$now+5]);
+        $result=[];
+        foreach($q->fetchAll(PDO::FETCH_ASSOC) as $row){
+            if(!in_array($row['group_name'],['CMS:website','AI:frontend'],true) ||
+               !preg_match('/^[a-f0-9]{40}$/D',(string)$row['commit_sha']) ||
+               !preg_match('/^[a-f0-9]{64}$/D',(string)$row['target_sha256']) ||
+               !preg_match('/^[a-f0-9]{64}$/D',(string)$row['baseline_sha256']))continue;
+            $result[$row['group_name']]=$row;
+        }
+        return $result;
+    }catch(Throwable $error){return [];}
+}
+
+function cms_release_index(?int $now=null,?PDO $db=null): array {
     $now ??= time();
     $file=cms_private_directory().'/nodes/source_index.json';
     if(is_link($file) || !is_file($file) ||
@@ -75,6 +104,41 @@ function cms_release_index(?int $now=null): array {
     if(!is_array($index['candidates']??null) ||
        count($index['candidates'])<1 || count($index['candidates'])>3)
         throw new InvalidArgumentException('GitHub index lacks approved release candidates.');
+    $groups=[];
+    try{$groups=cms_release_group_inventory($db??cms_db(),$now);}catch(Throwable $error){}
+    foreach($groups as $group=>$row){
+        $entry=['path'=>$group,'platform'=>'ubuntu','sha256'=>$row['target_sha256']];
+        $matched=false;
+        foreach($index['candidates'] as &$candidate){
+            if(($candidate['commit']??null)===$row['commit_sha']){
+                $candidate['files'][]=$entry;$matched=true;break;
+            }
+        }
+        unset($candidate);
+        if(!$matched)array_unshift($index['candidates'],[
+            'commit'=>$row['commit_sha'],'message'=>'Independently verified website group','files'=>[$entry]]);
+    }
+    try{
+        $database=$db??cms_db();
+        foreach(cms_remote_components() as $host=>$components){
+            foreach($components as $component=>$label){
+                $row=cms_remote_inventory($database,$host,$component,$now);
+                if(!$row)continue;
+                $entry=['path'=>$component,'platform'=>$host==='gentoo-home'?'gentoo':'ubuntu-org',
+                        'sha256'=>$row['target_sha256']];
+                $matched=false;
+                foreach($index['candidates'] as &$candidate){
+                    if(($candidate['commit']??null)===$row['commit_sha']){
+                        $candidate['files'][]=$entry;$matched=true;break;
+                    }
+                }
+                unset($candidate);
+                if(!$matched)array_unshift($index['candidates'],[
+                    'commit'=>$row['commit_sha'],'message'=>'Enrolled remote release source','files'=>[$entry]]);
+            }
+        }
+    }catch(Throwable $error){}
+    $index['candidates']=array_slice($index['candidates'],0,3);
     return $index;
 }
 
@@ -105,6 +169,10 @@ function cms_release_installed(string $host,string $path): ?string {
         'realtime/server.py'=>'/usr/local/libexec/sirus-live-socket.py',
     ];
     if($host==='ubuntu-primary'){
+        if(in_array($path,['CMS:website','AI:frontend'],true)){
+            $groups=cms_release_group_inventory(cms_db());
+            return $groups[$path]['baseline_sha256']??null;
+        }
         $file=$ubuntu[$path]??null;
         if(!is_string($file) || is_link($file) || !is_file($file) ||
            filesize($file)>2000000 || !is_readable($file))
@@ -132,7 +200,10 @@ function cms_release_create(PDO $db,string $host,string $path,string $commit,
     ?callable $installed=null,?int $now=null): string {
     cms_need_admin();
     $now??=time();
-    $index=cms_release_index($now);
+    if($host==='ubuntu-org'||$path==='JARVIS:runtime'||
+       (isset(cms_remote_components()[$host][$path])&&cms_remote_enrolled($host)))
+        return cms_remote_plan($db,$host,$path,$commit,$now);
+    $index=cms_release_index($now,$db);
     $target=cms_release_target($index,$commit,$host,$path);
     $baseline=($installed ?? 'cms_release_installed')($host,$path);
     if(!is_string($baseline) || !preg_match('/^[a-f0-9]{64}$/D',$baseline))
@@ -158,6 +229,10 @@ function cms_release_approve(PDO $db,string $id,string $password,string $confirm
     ?callable $installed=null,?int $now=null): void {
     cms_need_admin();
     $now??=time();
+    if(cms_remote_find_plan($db,$id)){
+        cms_remote_approve($db,$id,$password,$confirm,$now);
+        return;
+    }
     if(!preg_match('/^[a-f0-9]{32}$/D',$id))
         throw new InvalidArgumentException('Invalid release plan ID.');
     cms_release_schema($db);
@@ -174,7 +249,7 @@ function cms_release_approve(PDO $db,string $id,string $password,string $confirm
         throw new InvalidArgumentException('Administrator password was incorrect.');
     if($now-(int)$plan['created_at']>3600)
         throw new InvalidArgumentException('Plan expired; generate a fresh preflight.');
-    $index=cms_release_index($now);
+    $index=cms_release_index($now,$db);
     $target=cms_release_target($index,$plan['commit_sha'],$plan['host'],$plan['source_path']);
     if(!hash_equals($target,$plan['target_sha256']))
         throw new InvalidArgumentException('Approved GitHub fingerprint changed; create a fresh plan.');
@@ -199,6 +274,7 @@ function cms_release_approve(PDO $db,string $id,string $password,string $confirm
 
 function cms_release_cancel(PDO $db,string $id): void {
     cms_need_admin();
+    if(cms_remote_find_plan($db,$id)){cms_remote_cancel($db,$id);return;}
     if(!preg_match('/^[a-f0-9]{32}$/D',$id))
         throw new InvalidArgumentException('Invalid release plan ID.');
     cms_release_schema($db);
@@ -214,9 +290,10 @@ function cms_release_recent(PDO $db): array {
     cms_need_admin();
     cms_release_schema($db);
     return $db->query('SELECT id,host,source_path,commit_sha,target_sha256,
-               baseline_sha256,state,created_at,approved_at
-               FROM cms_source_release_plans ORDER BY created_at DESC,id DESC LIMIT 30')
-               ->fetchAll(PDO::FETCH_ASSOC);
+               baseline_sha256,state,created_at,approved_at FROM cms_source_release_plans
+               UNION ALL SELECT id,host,source_path,commit_sha,target_sha256,
+               baseline_sha256,state,created_at,approved_at FROM cms_remote_release_plans
+               ORDER BY created_at DESC,id DESC LIMIT 30')->fetchAll(PDO::FETCH_ASSOC);
 }
 
 /**
@@ -228,6 +305,8 @@ function cms_release_request_deployment(PDO $db,string $action,string $id,
     ?callable $installed=null,?string $stagingPath=null): string {
     cms_need_admin();
     $now??=time();
+    if(cms_remote_find_plan($db,$id))
+        return cms_remote_enqueue($db,$action,$id,$password,$confirmation,$now);
     if(!preg_match('/^[a-f0-9]{32}$/D',$id) ||
        !in_array($action,['apply','rollback'],true))
         throw new InvalidArgumentException('Invalid deployment request.');
@@ -236,7 +315,7 @@ function cms_release_request_deployment(PDO $db,string $action,string $id,
     $stmt->execute([$id]);
     $plan=$stmt->fetch(PDO::FETCH_ASSOC);
     if(!$plan || $plan['state']!=='approved' || $plan['host']!=='ubuntu-primary' ||
-       !in_array($plan['source_path'],['ubuntu-worker/worker.py','realtime/server.py'],true))
+       !in_array($plan['source_path'],['ubuntu-worker/worker.py','realtime/server.py','CMS:website','AI:frontend'],true))
         throw new InvalidArgumentException('This component is not eligible for automatic deployment.');
     $phrase=($action==='apply'?'DEPLOY ':'ROLLBACK ').substr($plan['commit_sha'],0,12);
     if(!hash_equals($phrase,$confirmation))
@@ -250,6 +329,15 @@ function cms_release_request_deployment(PDO $db,string $action,string $id,
         if($now<(int)$plan['approved_at'] ||
            $now-(int)$plan['approved_at']>86400)
             throw new InvalidArgumentException('Approved deployment is too old; review the release again.');
+        $group=in_array($plan['source_path'],['CMS:website','AI:frontend'],true);
+        if($group){
+            $inventory=cms_release_group_inventory($db,$now);
+            $row=$inventory[$plan['source_path']]??null;
+            if(!$row || $row['commit_sha']!==$plan['commit_sha'] ||
+               !hash_equals($row['target_sha256'],$plan['target_sha256']) ||
+               !hash_equals($row['baseline_sha256'],$plan['baseline_sha256']))
+                throw new InvalidArgumentException('Independent website source inventory is stale or changed.');
+        }else{
         $staging=$stagingPath ?? cms_private_directory().'/nodes/source_artifacts';
         $artifact=$staging.'/'.$id.'.source';
         $manifest=$staging.'/'.$id.'.json';
@@ -265,6 +353,7 @@ function cms_release_request_deployment(PDO $db,string $action,string $id,
            ($data['target_sha256']??null)!==$plan['target_sha256'] ||
            ($data['baseline_sha256']??null)!==$plan['baseline_sha256'])
             throw new InvalidArgumentException('Staged release manifest is inconsistent.');
+        }
         $current=($installed ?? 'cms_release_installed')($plan['host'],$plan['source_path']);
         if(!is_string($current) || !hash_equals($plan['baseline_sha256'],$current))
             throw new InvalidArgumentException('Installed component has changed since approval.');
@@ -315,7 +404,7 @@ function cms_release_post(PDO $db,string $action): never {
         $id=(string)($_POST['id']??'');
         cms_release_approve($db,$id,(string)($_POST['password']??''),
             (string)($_POST['confirm']??''));
-        $message='Release explicitly approved; installation is not enabled.';
+        $message='Revision approved; installation requires separate explicit confirmation.';
         $state='approved';
     }elseif($action==='request_source_deploy' || $action==='request_source_rollback'){
         $operation=$action==='request_source_deploy'?'apply':'rollback';
@@ -345,7 +434,7 @@ function cms_release_planner(PDO $db): void {
     cms_need_admin();
     $revisions=[];
     try{
-        $index=cms_release_index();
+        $index=cms_release_index(null,$db);
         $revisions=$index['candidates'];
     }catch(Throwable $error){}
     ?>
@@ -359,7 +448,8 @@ function cms_release_planner(PDO $db): void {
         <input type="hidden" name="action" value="plan_source_release">
         <label>Host<select name="host" required>
           <option value="ubuntu-primary">Ubuntu gateway</option>
-          <option value="gentoo-home">Gentoo compute</option>
+          <option value="gentoo-home">Gen Two / Jarvis</option>
+          <option value="ubuntu-org">Separate .org gateway</option>
         </select></label>
         <label>Component<select name="component" required>
           <?php foreach(cms_release_components() as $host=>$components):?>
@@ -379,9 +469,12 @@ function cms_release_planner(PDO $db): void {
         <button type="submit" class="btn primary" <?=!$revisions?'disabled':''?>>Create release plan</button>
       </form>
       <p class="muted small">Plans expire after one hour. Approved plans are
-      recorded for the later deployment executor. Only approved Ubuntu Python
-      services can be submitted for installation after independent password
-      confirmation. Full CMS and Gentoo releases remain manually supervised.</p>
+      recorded for the separately enrolled deployment controller. Complete
+      CMS website and AI frontend groups are available when fresh independent
+      inventory is present. Installation requires a separate password confirmation.
+      The CMS safeguards a database snapshot; automatic rollback restores code,
+      not concurrent database writes. Remote hosts remain disabled until independently enrolled and fresh.
+      Interrupted remote requests require local journal reconciliation.</p>
     </div>
     <div class="admin-panel">
       <h2>Release plan history</h2>

@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh independent GitHub source authority
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=5min
+AccuracySec=15s
+Persistent=true
+Unit=sirus-release-authority.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,7 @@
+#!/sbin/openrc-run
+description="Local root guarded source release executor"
+command="/usr/bin/python3"
+command_args="-B /opt/sirus-release/remote_runner.py"
+command_background=true
+pidfile="/run/sirus-remote-release-runner.pid"
+depend() { need sirus-release-authority; after sirus-remote-release-bridge; }

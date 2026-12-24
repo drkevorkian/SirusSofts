@@ -285,7 +285,7 @@ svg{{display:block;width:100%;height:150px}}summary{{cursor:pointer}}
 <h1>{e(hardware["node_id"])}</h1>
 <p class="muted">Compute workloads run on Gentoo. Ubuntu provides HTTPS,
 assigns jobs and stores the authoritative task history.
-<a href="https://sirussofts.com/admin/infrastructure">CMS infrastructure</a></p>
+<a href="https://sirussofts.com/admin/infrastructure">CMS infrastructure</a> ·\n<a href="https://sirussofts.com/admin/updates">Update Center — Ubuntu and Gen Two</a></p>
 <div class="cards">
 <div class="card"><small>CPU · {hardware["cpu_threads"]} threads</small><strong id="live-cpu">{e(cpu)}</strong></div>
 <div class="card"><small>Memory</small><strong id="live-memory">{100*used/max(1,ram):.1f}%</strong></div>
