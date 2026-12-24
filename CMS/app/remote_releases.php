@@ -14,7 +14,7 @@ function cms_remote_components(): array {
             'gentoo-node/dashboard.py'=>'Gen Two node dashboard',
             'JARVIS:runtime'=>'Jarvis runtime dependency group',
         ],
-        'ubuntu-org'=>['ORG:gateway'=>'Separate .org gateway release'],
+        'ubuntu-org'=>['ORG:security-packages'=>'Honeypot Ubuntu security packages'],
     ];
 }
 function cms_remote_schema(PDO $db): void {
@@ -37,6 +37,13 @@ function cms_remote_schema(PDO $db): void {
         expires_at INTEGER NOT NULL,result_json TEXT NOT NULL DEFAULT '{}',error TEXT NOT NULL DEFAULT '',
         UNIQUE(host,plan_id,action)
     )");
+    $db->exec("CREATE TABLE IF NOT EXISTS cms_org_package_inventory (
+        host TEXT PRIMARY KEY CHECK(host='ubuntu-org'),commit_sha TEXT NOT NULL,
+        target_sha256 TEXT NOT NULL,baseline_sha256 TEXT NOT NULL,packages_json TEXT NOT NULL
+    )");
+    $db->exec("CREATE TABLE IF NOT EXISTS cms_org_package_plans (
+        plan_id TEXT PRIMARY KEY,packages_json TEXT NOT NULL
+    )");
     $db->exec("CREATE TABLE IF NOT EXISTS cms_remote_release_nonces (
         host TEXT NOT NULL,nonce TEXT NOT NULL,seen_at INTEGER NOT NULL,PRIMARY KEY(host,nonce)
     )");
@@ -47,6 +54,35 @@ function cms_remote_hex(mixed $v,int $length): bool {
 function cms_remote_canonical(array $v): string {
     ksort($v,SORT_STRING);
     return json_encode($v,JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
+}
+function cms_org_package_preview(array $g,callable $resolveReceiptKey): string {
+    if(count($g)!==6||array_diff(array_keys($g),['component','commit','target_sha256','baseline_sha256','packages','inventory_signature'])||
+       ($g['component']??null)!=='ORG:security-packages'||
+       !cms_remote_hex($g['inventory_signature']??null,128))
+        throw new InvalidArgumentException('Invalid root package inventory.');
+    $sig=$g['inventory_signature'];unset($g['inventory_signature']);
+    $public=$resolveReceiptKey('ubuntu-org');
+    if(!is_string($public)||strlen($public)!==32||!function_exists('sodium_crypto_sign_verify_detached')||
+       !sodium_crypto_sign_verify_detached(hex2bin($sig),cms_remote_canonical($g),$public))
+        throw new InvalidArgumentException('Root package inventory signature failed.');
+    $rows=$g['packages'];
+    if(!is_array($rows)||!array_is_list($rows)||count($rows)>32)
+        throw new InvalidArgumentException('Invalid package plan length.');
+    $old=[];$new=[];$last='';
+    foreach($rows as $r){
+        if(!is_array($r)||!array_is_list($r)||count($r)!==3||
+           !is_string($r[0])||!preg_match('/^[a-z0-9][a-z0-9+.-]{0,99}(?::[a-z0-9-]{1,24})?$/D',$r[0])||
+           !is_string($r[1])||!preg_match('/^[0-9A-Za-z.+:~\-]{1,100}$/D',$r[1])||
+           !is_string($r[2])||!preg_match('/^[0-9A-Za-z.+:~\-]{1,100}$/D',$r[2])||
+           $r[1]===$r[2]||strcmp($last,$r[0])>=0)throw new InvalidArgumentException('Invalid sorted package identities.');
+        $old[]=[$r[0],$r[1]];$new[]=[$r[0],$r[2]];$last=$r[0];
+    }
+    if(!hash_equals($g['baseline_sha256'],hash('sha256',json_encode($old,JSON_THROW_ON_ERROR)))||
+       !hash_equals($g['target_sha256'],hash('sha256',json_encode($new,JSON_THROW_ON_ERROR))))
+        throw new InvalidArgumentException('Package preview fingerprint differs.');
+    $data=json_encode($rows,JSON_THROW_ON_ERROR);
+    if(strlen($data)>6500)throw new InvalidArgumentException('Package preview too large.');
+    return $data;
 }
 function cms_remote_enrollment_file(string $host,string $suffix): ?string {
     if(!isset(cms_remote_components()[$host])||!in_array($suffix,['.channel.key','.receipt.pub'],true))return null;
@@ -76,6 +112,13 @@ function cms_remote_inventory(PDO $db,string $host,string $component,?int $now=n
                     WHERE host=? AND component=? AND checked_at BETWEEN ? AND ?");
     $q->execute([$host,$component,$now-180,$now+5]);
     $row=$q->fetch(PDO::FETCH_ASSOC);
+    if($row&&$host==='ubuntu-org'){
+        $p=$db->prepare('SELECT packages_json FROM cms_org_package_inventory WHERE host=? AND commit_sha=? AND target_sha256=? AND baseline_sha256=?');
+        $p->execute([$host,$row['commit_sha'],$row['target_sha256'],$row['baseline_sha256']]);
+        $packages=$p->fetchColumn();
+        if(!is_string($packages))return null;
+        $row['packages_json']=$packages;
+    }
     return $row?:null;
 }
 function cms_remote_request(PDO $db,string $body,string $signature,callable $resolveKey,?int $now=null,?callable $resolveReceiptKey=null): array {
@@ -109,14 +152,23 @@ function cms_remote_request(PDO $db,string $body,string $signature,callable $res
             if(!is_array($groups)||!array_is_list($groups)||count($groups)>count(cms_remote_components()[$host]))
                 throw new InvalidArgumentException('Invalid remote source inventory.');
             $seen=[];
+            if($host==='ubuntu-org'){
+                $db->prepare('DELETE FROM cms_org_package_inventory WHERE host=?')->execute([$host]);
+                $db->prepare('DELETE FROM cms_remote_release_inventory WHERE host=?')->execute([$host]);
+            }
             foreach($groups as $g){
-                if(!is_array($g)||count($g)!==4||
-                   array_diff(array_keys($g),['component','commit','target_sha256','baseline_sha256'])||
+                if(!is_array($g)||
+                   ($host!=='ubuntu-org'&&(count($g)!==4||array_diff(array_keys($g),['component','commit','target_sha256','baseline_sha256'])))||
                    !is_string($g['component']??null)||!isset(cms_remote_components()[$host][$g['component']])||
                    isset($seen[$g['component']])||!cms_remote_hex($g['commit']??null,40)||
                    !cms_remote_hex($g['target_sha256']??null,64)||!cms_remote_hex($g['baseline_sha256']??null,64))
                     throw new InvalidArgumentException('Invalid remote inventory group.');
                 $seen[$g['component']]=true;
+                if($host==='ubuntu-org'){
+                    $details=cms_org_package_preview($g,$resolveReceiptKey??'cms_remote_receipt_key');
+                    $db->prepare('INSERT INTO cms_org_package_inventory VALUES(?,?,?,?,?)')
+                       ->execute([$host,$g['commit'],$g['target_sha256'],$g['baseline_sha256'],$details]);
+                }
                 $db->prepare("INSERT INTO cms_remote_release_inventory VALUES(?,?,?,?,?,?)
                     ON CONFLICT(host,component) DO UPDATE SET commit_sha=excluded.commit_sha,
                     target_sha256=excluded.target_sha256,baseline_sha256=excluded.baseline_sha256,
@@ -157,7 +209,7 @@ function cms_remote_request(PDO $db,string $body,string $signature,callable $res
            ($receipt['host']??null)!==$host||!is_int($receipt['updated_at']??null)||
            $receipt['updated_at']>$now+120||$receipt['updated_at']<$now-86400||
            !in_array($receipt['state']??null,['verified','rolled_back','failed','interrupted'],true)||
-           !in_array($receipt['result_code']??null,['ok','operator_review_required','local_release_refused_or_failed'],true))
+           !in_array($receipt['result_code']??null,['ok','ok_reboot_required','operator_review_required','local_release_refused_or_failed'],true))
             throw new InvalidArgumentException('Invalid remote release receipt.');
         $q=$db->prepare("SELECT * FROM cms_remote_release_requests WHERE id=? AND host=?");
         $q->execute([$receipt['id'],$host]);$r=$q->fetch(PDO::FETCH_ASSOC);
@@ -166,7 +218,7 @@ function cms_remote_request(PDO $db,string $body,string $signature,callable $res
         foreach(['plan_id','host','component','action'] as $field)
             if(($receipt[$field]??null)!==($request[$field]??null))throw new InvalidArgumentException('Receipt identity mismatch.');
         $expected=$r['action']==='apply'?'verified':'rolled_back';
-        $good=$receipt['state']===$expected && $receipt['result_code']==='ok';
+        $good=$receipt['state']===$expected && ($receipt['result_code']==='ok'||($host==='ubuntu-org'&&$r['action']==='apply'&&$receipt['result_code']==='ok_reboot_required'));
         if(!$good&&!in_array($receipt['state'],['failed','interrupted'],true))
             throw new InvalidArgumentException('Unexpected terminal release state.');
         $encoded=cms_remote_canonical($receipt);
@@ -187,6 +239,12 @@ function cms_remote_find_plan(PDO $db,string $id): ?array {
     if(!cms_remote_hex($id,32))return null;
     $q=$db->prepare('SELECT * FROM cms_remote_release_plans WHERE id=?');
     $q->execute([$id]);$row=$q->fetch(PDO::FETCH_ASSOC);return $row?:null;
+}
+function cms_org_plan_matches(PDO $db,array $plan,?array $inventory): bool {
+    if(!$inventory||!isset($inventory['packages_json']))return false;
+    $q=$db->prepare('SELECT packages_json FROM cms_org_package_plans WHERE plan_id=?');
+    $q->execute([$plan['id']]);$details=$q->fetchColumn();
+    return is_string($details)&&hash_equals($details,$inventory['packages_json']);
 }
 function cms_remote_password(PDO $db,string $password): void {
     $q=$db->prepare('SELECT password_hash FROM cms_admins WHERE id=?');
@@ -212,6 +270,10 @@ function cms_remote_plan(PDO $db,string $host,string $component,string $commit,?
              VALUES(?,?,?,?,?,?,'planned',?,?)")
              ->execute([$id,$host,$component,$commit,$item['target_sha256'],$item['baseline_sha256'],
                        (int)$_SESSION['cms_admin_id'],$now]);
+        if($host==='ubuntu-org'){
+            if(!isset($item['packages_json']))throw new InvalidArgumentException('Missing verified package details.');
+            $db->prepare('INSERT INTO cms_org_package_plans VALUES(?,?)')->execute([$id,$item['packages_json']]);
+        }
         cms_audit($db,'plan-remote-release',$host.':'.$component.':'.substr($commit,0,12));
         $db->commit();return $id;
     }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
@@ -221,10 +283,12 @@ function cms_remote_approve(PDO $db,string $id,string $password,string $confirma
     $plan=cms_remote_find_plan($db,$id);
     if(!$plan||$plan['state']!=='planned'||$now<(int)$plan['created_at']||
        $now-(int)$plan['created_at']>3600||
-       !hash_equals('APPROVE '.substr($plan['commit_sha'],0,12),$confirmation))
+       !hash_equals('APPROVE '.substr($plan[$plan['host']==='ubuntu-org'?'target_sha256':'commit_sha'],0,12),$confirmation))
         throw new InvalidArgumentException('Remote plan is invalid, expired, or confirmation differs.');
     cms_remote_password($db,$password);
     $inventory=cms_remote_inventory($db,$plan['host'],$plan['source_path'],$now);
+    if($plan['host']==='ubuntu-org'&&!cms_org_plan_matches($db,$plan,$inventory))
+        throw new InvalidArgumentException('Verified package details changed; plan again.');
     if(!$inventory||$inventory['commit_sha']!==$plan['commit_sha']||
        !hash_equals($inventory['target_sha256'],$plan['target_sha256'])||
        !hash_equals($inventory['baseline_sha256'],$plan['baseline_sha256']))
@@ -258,11 +322,15 @@ function cms_remote_enqueue(PDO $db,string $action,string $id,string $password,s
     cms_need_admin();$now??=time();
     $plan=cms_remote_find_plan($db,$id);
     if(!$plan||$plan['state']!=='approved'||!in_array($action,['apply','rollback'],true)||
-       !hash_equals(($action==='apply'?'DEPLOY ':'ROLLBACK ').substr($plan['commit_sha'],0,12),$confirmation))
+       !hash_equals(($action==='apply'?'DEPLOY ':'ROLLBACK ').substr($plan[$plan['host']==='ubuntu-org'?'target_sha256':'commit_sha'],0,12),$confirmation))
         throw new InvalidArgumentException('Invalid remote deployment approval.');
+    if($plan['host']==='ubuntu-org'&&$action==='rollback')
+        throw new InvalidArgumentException('OS packages require local recovery; no automatic downgrade.');
     cms_remote_password($db,$password);
     $inventory=cms_remote_inventory($db,$plan['host'],$plan['source_path'],$now);
     if(!$inventory)throw new InvalidArgumentException('Enrolled host inventory is unavailable.');
+    if($plan['host']==='ubuntu-org'&&!cms_org_plan_matches($db,$plan,$inventory))
+        throw new InvalidArgumentException('Verified package details changed; plan again.');
     if($action==='apply'){
         if($now<(int)$plan['approved_at']||$now-(int)$plan['approved_at']>86400||
            $inventory['commit_sha']!==$plan['commit_sha']||

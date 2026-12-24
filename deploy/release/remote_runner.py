@@ -20,6 +20,7 @@ from remote_bridge import ROOT,CONFIG,KEY,read_object,load_key
 from remote_protocol import LocalLedger,receive,canonical,MAX_REQUEST,RemoteReleaseError
 from source_executor import LOCK
 import gentoo_native
+import org_native
 
 BRIDGE_ACCOUNT="sirusbridge"
 ID=re.compile(r"[a-f0-9]{32}")
@@ -102,13 +103,12 @@ def main():
     if os.geteuid()!=0:
         raise RemoteReleaseError("Local release runner requires root")
     config=read_object(CONFIG,0,0o644,1024)
-    if set(config)!={"host"} or config.get("host")!="gentoo-home":
-        # .org is deliberately unavailable until its distinct native source
-        # and recovery paths are identified. Never assume the .com layout.
+    if set(config)!={"host"} or config.get("host") not in ("gentoo-home","ubuntu-org"):
         raise RemoteReleaseError("No reviewed adapter for enrolled host")
     host=config["host"]
+    adapter=org_native if host=="ubuntu-org" else gentoo_native
     account=pwd.getpwnam(BRIDGE_ACCOUNT)
-    if account.pw_uid==pwd.getpwnam("sirusrelease").pw_uid:
+    if host=="gentoo-home" and account.pw_uid==pwd.getpwnam("sirusrelease").pw_uid:
         raise RemoteReleaseError("Delivery and independent source authority accounts must differ")
     key=load_key(KEY,owner=account.pw_uid)
     ledger=LocalLedger(ROOT/"state"/"releases.sqlite3",host)
@@ -123,14 +123,17 @@ def main():
                 if time.monotonic()-last_inventory>=60:
                     last_inventory=time.monotonic()
                     try:
+                        groups=adapter.inventory()
+                        if host=="ubuntu-org":
+                            groups=[dict(group,inventory_signature=receipt_signature(group)) for group in groups]
                         publish(ROOT/"outbox"/"inventory.json",
-                            {"host":host,"checked_at":int(time.time()),"groups":gentoo_native.inventory()},
+                            {"host":host,"checked_at":int(time.time()),"groups":groups},
                             gid=account.pw_gid)
                     except (RuntimeError,OSError,KeyError,ValueError):
                         print("Local remote source inventory unavailable",flush=True)
                 process_once(host,key,ledger,ROOT,bridge_uid=account.pw_uid,
-                             bridge_gid=account.pw_gid,authorize=gentoo_native.authorize,
-                             execute=gentoo_native.execute)
+                             bridge_gid=account.pw_gid,authorize=adapter.authorize,
+                             execute=adapter.execute)
         if args.once:break
         time.sleep(5)
 

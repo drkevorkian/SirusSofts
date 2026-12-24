@@ -1,0 +1,28 @@
+[Unit]
+Description=Isolated honeypot outbound package update transport
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sirusbridge
+Group=sirusbridge
+ExecStart=/usr/bin/python3 -B /opt/sirus-release/remote_bridge.py
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sirus-remote-release/inbox
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=96M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

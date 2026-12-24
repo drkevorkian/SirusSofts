@@ -81,13 +81,13 @@
       confirm.name = "confirm";
       const verb = action === "approve_source_release" ? "APPROVE " :
         action === "request_source_deploy" ? "DEPLOY " : "ROLLBACK ";
-      confirm.placeholder = verb + String(plan.commit_sha).slice(0, 12);
+      confirm.placeholder = verb + String(plan.host === "ubuntu-org" ? plan.target_sha256 : plan.commit_sha).slice(0, 12);
       confirm.required = true;
       form.appendChild(confirm);
     }
     const button = element("button",
       action === "approve_source_release" ? "Approve revision" :
-      action === "request_source_deploy" ? "Install approved source" :
+      action === "request_source_deploy" ? (plan.host === "ubuntu-org" ? "Apply approved security packages" : "Install approved source") :
       action === "request_source_rollback" ? "Roll back source" : "Cancel plan");
     button.type = "submit";
     button.className = "btn subtle";
@@ -125,6 +125,11 @@
         String(plan.commit_sha || "").slice(0, 12), plan.state])
         row.appendChild(element("td", value || ""));
       const actions = element("td");
+      if (plan.host === "ubuntu-org") {
+        actions.appendChild(element("p", "Package plan " + String(plan.target_sha256 || "").slice(0,12) + " · no automatic rollback or reboot"));
+        for (const item of Array.isArray(plan.packages) ? plan.packages : [])
+          if (Array.isArray(item) && item.length === 3) actions.appendChild(element("p", item[0] + ": " + item[1] + " → " + item[2]));
+      }
       if (plan.state === "planned")
         actions.appendChild(releaseForm(plan, "approve_source_release", csrf));
       if (plan.state === "planned" || plan.state === "approved")
@@ -150,7 +155,7 @@
         } else if (recent?.state === "failed") {
           actions.prepend(element("p", "Failed: " + String(recent.error || "inspect release log")));
         } else if (applied && !rolledBack) {
-          actions.prepend(element("p", "Installed and verified"));
+          actions.prepend(element("p", recent?.result?.result_code === "ok_reboot_required" ? "Installed and verified; reboot required (not automatic)" : "Installed and verified"));
         } else if (rolledBack) {
           actions.prepend(element("p", "Rolled back to previous release"));
         } else {
@@ -164,7 +169,7 @@
         if (plan.host === "ubuntu-primary" && supported && !controllerOnline)
           actions.prepend(element("p", "Controller offline; installation disabled"));
         if (isRemote && !active && recent?.state !== "interrupted") {
-          if (applied && !rolledBack && remoteStatus?.baseline_sha256 === plan.target_sha256)
+          if (plan.host !== "ubuntu-org" && applied && !rolledBack && remoteStatus?.baseline_sha256 === plan.target_sha256)
             actions.appendChild(releaseForm(plan, "request_source_rollback", csrf));
           else if (!applied && remoteReady)
             actions.appendChild(releaseForm(plan, "request_source_deploy", csrf));
@@ -265,8 +270,12 @@
           const tr=element("tr");
           tr.appendChild(element("td",group.host || ""));
           tr.appendChild(element("td",group.component || ""));
-          tr.appendChild(element("td",group.target_sha256 === group.baseline_sha256 ?
-            "Matches independently verified GitHub" : "Enrolled remote group differs — review"));
+          const detail=element("td",group.host === "ubuntu-org" ?
+            (group.target_sha256 === group.baseline_sha256 ? "No eligible Ubuntu security upgrades" : "Trusted Ubuntu security plan " + String(group.target_sha256).slice(0,12)) :
+            group.target_sha256 === group.baseline_sha256 ? "Matches independently verified GitHub" : "Enrolled remote group differs — review");
+          if(group.host === "ubuntu-org")for(const v of Array.isArray(group.packages)?group.packages:[])
+            if(Array.isArray(v)&&v.length===3)detail.appendChild(element("p", v[0]+": "+v[1]+" → "+v[2]));
+          tr.appendChild(detail);
           body.appendChild(tr);
         }
         table.appendChild(body);

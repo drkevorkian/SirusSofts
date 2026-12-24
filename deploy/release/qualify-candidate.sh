@@ -22,4 +22,6 @@ node --check CMS/assets/live.js
 bash deploy/release/install-ubuntu.sh --check
 bash deploy/release/install-remote-gentoo.sh --check
 bash deploy/release/enroll-gentoo-ubuntu.sh --check
+bash deploy/release/install-remote-org.sh --check
+bash deploy/release/enroll-org-ubuntu.sh --check
 echo 'PASS isolated source qualification; native enrollment and actual deployment remain separate.'

@@ -1,0 +1,18 @@
+[Unit]
+Description=Isolated honeypot local Ubuntu security package controller
+After=network-online.target ssh.service nginx.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -B /opt/sirus-release/remote_runner.py
+Restart=on-failure
+RestartSec=15
+UMask=0077
+ProtectHome=true
+# Package maintainer scripts need normal local root package privileges.
+# No inbound listener or caller-supplied executable/URL is allowed.
+Environment=DEBIAN_FRONTEND=noninteractive
+
+[Install]
+WantedBy=multi-user.target

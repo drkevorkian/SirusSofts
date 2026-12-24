@@ -134,7 +134,7 @@ function cms_release_index(?int $now=null,?PDO $db=null): array {
                 }
                 unset($candidate);
                 if(!$matched)array_unshift($index['candidates'],[
-                    'commit'=>$row['commit_sha'],'message'=>'Enrolled remote release source','files'=>[$entry]]);
+                    'commit'=>$row['commit_sha'],'message'=>$host==='ubuntu-org'?'Honeypot package plan (agent revision)':'Enrolled remote release source','files'=>[$entry]]);
             }
         }
     }catch(Throwable $error){}
@@ -449,7 +449,7 @@ function cms_release_planner(PDO $db): void {
         <label>Host<select name="host" required>
           <option value="ubuntu-primary">Ubuntu gateway</option>
           <option value="gentoo-home">Gen Two / Jarvis</option>
-          <option value="ubuntu-org">Separate .org gateway</option>
+          <option value="ubuntu-org">Separate .org honeypot</option>
         </select></label>
         <label>Component<select name="component" required>
           <?php foreach(cms_release_components() as $host=>$components):?>
@@ -460,7 +460,7 @@ function cms_release_planner(PDO $db): void {
             </optgroup>
           <?php endforeach;?>
         </select></label>
-        <label>GitHub revision<select name="commit" data-live-release-commits required>
+        <label>GitHub source / enrolled agent revision<select name="commit" data-live-release-commits required>
           <?php foreach($revisions as $rev):
             if(!is_array($rev) || !preg_match('/^[a-f0-9]{40}$/D',(string)($rev['commit']??'')))continue;?>
             <option value="<?=cms_esc($rev['commit'])?>"><?=cms_esc(substr($rev['commit'],0,12).' — '.($rev['message']??''))?></option>
@@ -474,7 +474,9 @@ function cms_release_planner(PDO $db): void {
       inventory is present. Installation requires a separate password confirmation.
       The CMS safeguards a database snapshot; automatic rollback restores code,
       not concurrent database writes. Remote hosts remain disabled until independently enrolled and fresh.
-      Interrupted remote requests require local journal reconciliation.</p>
+      Interrupted remote requests require local journal reconciliation. Honeypot package plans
+      use trusted Ubuntu security candidates only. Review all package versions and the plan fingerprint;
+      package scripts may restart services and rollback requires local recovery. No automatic OS reboot.</p>
     </div>
     <div class="admin-panel">
       <h2>Release plan history</h2>

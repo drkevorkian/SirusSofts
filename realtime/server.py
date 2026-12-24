@@ -195,7 +195,14 @@ def snapshot(root=ROOT):
                     remote = db.execute("""SELECT id,host,source_path,commit_sha,target_sha256,
                         baseline_sha256,state,created_at,approved_at FROM cms_remote_release_plans
                         ORDER BY created_at DESC,id DESC LIMIT 30""")
-                    data["release_plans"].extend(dict(row,remote=True) for row in remote)
+                    for raw in remote:
+                        row=dict(raw,remote=True)
+                        if row["host"]=="ubuntu-org":
+                            try:
+                                details=db.execute("SELECT packages_json FROM cms_org_package_plans WHERE plan_id=?",(row["id"],)).fetchone()
+                                if details and len(details[0])<=6500:row["packages"]=json.loads(details[0])
+                            except (sqlite3.Error,ValueError,TypeError):pass
+                        data["release_plans"].append(row)
                     data["release_plans"].sort(key=lambda row:(row["created_at"],row["id"]),reverse=True)
                     data["release_plans"]=data["release_plans"][:30]
                     requests=db.execute("""SELECT id,plan_id,host,action,state,created_at,
@@ -216,7 +223,7 @@ def snapshot(root=ROOT):
                         ORDER BY host,component LIMIT 8""")
                     valid=[]
                     allowed={"gentoo-home":{"gentoo-node/client.py","gentoo-node/dashboard.py","JARVIS:runtime"},
-                             "ubuntu-org":{"ORG:gateway"}}
+                             "ubuntu-org":{"ORG:security-packages"}}
                     for raw in inventory:
                         row=dict(raw)
                         if (row["component"] not in allowed.get(row["host"],set())
@@ -227,11 +234,18 @@ def snapshot(root=ROOT):
                                 or not isinstance(row["checked_at"],int)
                                 or not -5<=int(time.time())-row["checked_at"]<=180):
                             continue
+                        if row["host"]=="ubuntu-org":
+                            details=db.execute("""SELECT packages_json FROM cms_org_package_inventory
+                                 WHERE host=? AND commit_sha=? AND target_sha256=? AND baseline_sha256=?""",
+                                 (row["host"],row["commit_sha"],row["target_sha256"],row["baseline_sha256"])).fetchone()
+                            if not details or len(details[0])>6500:continue
+                            try:row["packages"]=json.loads(details[0])
+                            except (TypeError,ValueError):continue
                         valid.append(row)
                         commit=row["commit_sha"]
                         if not any(c.get("commit")==commit for c in data["source"]["candidates"]):
                             data["source"]["candidates"].insert(0,{"commit":commit,
-                                "message":"Enrolled host independently verified source"})
+                                "message":"Honeypot package plan (agent revision)" if row["host"]=="ubuntu-org" else "Enrolled host independently verified source"})
                     data["source"]["remote_groups"]=valid
                     data["source"]["candidates"]=data["source"]["candidates"][:3]
                 except sqlite3.OperationalError:

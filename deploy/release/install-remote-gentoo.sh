@@ -65,7 +65,7 @@ install -d -m 0700 -o sirusrelease -g sirusrelease "$auth"
 install -d -m 0700 -o sirusbridge -g sirusbridge "$state/inbox"
 install -d -m 0750 -o root -g sirusbridge "$state/outbox"
 install -d -m 0700 -o root -g root "$state/state" /var/lib/sirussofts /var/lib/sirussofts/source-releases
-for file in remote_bridge.py remote_runner.py remote_protocol.py gentoo_native.py source_authority.py source_executor.py source_bundles.py site_transaction.py; do
+for file in remote_bridge.py remote_runner.py remote_protocol.py gentoo_native.py org_native.py source_authority.py source_executor.py source_bundles.py site_transaction.py; do
     install -m 0644 -o root -g root "$here/$file" "$base/$file"
 done
 printf '%s\n' '{"host":"gentoo-home"}' > "$conf/host.json";chmod 0644 "$conf/host.json"

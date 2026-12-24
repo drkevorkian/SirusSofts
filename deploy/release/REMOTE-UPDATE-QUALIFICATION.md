@@ -43,8 +43,27 @@ never requeue it automatically or assume a partial install succeeded. Preserve
 its root-owned recovery journal and code backup. CMS database backups are
 private and are not automatically restored over live writes.
 
-The separate sirussofts.org host has no approved runtime adapter yet. Confirm
-what it actually serves and the source, installed paths, health checks and
-local authority before adding an enrollment. No Sentinel integration or
-cross-trust is authorized. This staging branch must not be used as a production
-source authority or deployed directly.
+The separately confirmed sirussofts.org host is the isolated Ubuntu 26.04
+(resolute) honeypot; no Sirus or WorldCom runtime was present in the fixed
+inventory. Its package-only controller has a different local authority:
+APT's trusted Ubuntu security origin, exact installed/candidate version
+fingerprints, fixed marked resolver plan, native health and durable journal.
+The Git revision identifies the locally enrolled agent; it is not an Ubuntu
+package revision. The root-signed package list is shown in the admin planner.
+Approve and apply using the exact package plan digest. Third-party repositories,
+non-security updates, kernel and Docker/runtime changes, new/removal/downgrade
+or widened resolver changes are denied. A failed/interrupted transaction
+requires local review. Package scripts may restart affected services; automatic
+OS rollback or reboot is not provided. Preserve IONOS console/recovery access
+before approving a package plan, and never send the scoped channel secret in
+chat. Only its public receipt key may be copied through chat.
+
+Before native enrollment, run `install-remote-org.sh --plan` against the actual
+honeypot from a reviewed pinned checkout to verify the local resolver and
+health, with no changes. Stage explicitly only after the operator is ready.
+Enroll with `enroll-org-ubuntu.sh --enroll` on .com using the same locally held
+channel secret and verified honeypot public receipt key. Then enable the .org
+services separately. No request is queued automatically. Do not exercise live
+package installation merely to test the transport. No Sentinel integration or
+cross-trust is authorized. Do not use an unqualified staging branch for
+production source authority or deployments.

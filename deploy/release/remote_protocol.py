@@ -18,7 +18,7 @@ import time
 
 HOST_COMPONENTS={
     "gentoo-home":frozenset(("gentoo-node/client.py","gentoo-node/dashboard.py","JARVIS:runtime")),
-    "ubuntu-org":frozenset(("ORG:gateway",)),
+    "ubuntu-org":frozenset(("ORG:security-packages",)),
     "ubuntu-primary":frozenset(("CMS:website","AI:frontend","ubuntu-worker/worker.py","realtime/server.py")),
 }
 HEX32=re.compile(r"[0-9a-f]{32}")
@@ -52,6 +52,8 @@ def validate(message,host,*,now=None):
                         ("target_sha256",HEX64),("baseline_sha256",HEX64)):
         if not isinstance(message[key],str) or not pattern.fullmatch(message[key]):
             raise RemoteReleaseError("Invalid remote release identity")
+    if host=="ubuntu-org" and message["action"]!="apply":
+        raise RemoteReleaseError("Package operations do not promise automatic rollback")
     if (message["action"] not in ("apply","rollback")
             or message["baseline_sha256"]==message["target_sha256"]
             or type(message["issued_at"]) is not int or type(message["expires_at"]) is not int
@@ -171,6 +173,8 @@ class LocalLedger:
             if not isinstance(result,dict) or result.get("state")!=expected:
                 raise RemoteReleaseError("Local executor returned unverified result")
             state,code=expected,"ok"
+            if self.host=="ubuntu-org" and result.get("reboot_required") is True:
+                code="ok_reboot_required"
         except Exception:
             state,code="failed","local_release_refused_or_failed"
         self.db.execute("""UPDATE releases SET state=?,updated_at=?,result_code=?
