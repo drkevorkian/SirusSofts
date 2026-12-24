@@ -173,3 +173,12 @@ class SiteTransactionTests(unittest.TestCase):
         self.assertEqual(state["state"],"preparing")
         with self.assertRaisesRegex(sb.BundleError,"Interrupted group release"):
             self.apply()
+
+    def test_native_prepare_failure_records_no_moves(self):
+        def fail():raise sb.BundleError("Fixed website release check failed: isolated CMS schema migration")
+        with self.assertRaisesRegex(sb.BundleError,"isolated CMS schema migration"):
+            self.apply(prepare=fail)
+        state=json.loads((self.recovery/("a"*32)/"journal.json").read_text())
+        self.assertEqual(state["state"],"preflight_failed")
+        self.assertEqual(state["moves"],[])
+        self.assertEqual(self.current_sha(),self.old_sha)

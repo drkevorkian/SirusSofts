@@ -68,3 +68,23 @@ class BootstrapTests(unittest.TestCase):
         result=m.reconcile_unstarted_cms(old,self.plan,**kwargs)
         self.assertEqual(result["state"],"rolled_back")
         self.assertEqual(json.loads((self.root/result["recovery_archive"]).read_text()),old)
+
+    def test_reconcile_fully_rolled_back_cms_with_preserved_db(self):
+        import sqlite3
+        with self.assertRaises(m.ReleaseError):
+            self.run_tx(lambda *a,**k: (_ for _ in ()).throw(m.ReleaseError("fixture")))
+        old=json.loads(self.j.read_text())
+        ident=old["cms_id"]
+        run=self.root/ident;run.mkdir(mode=0o700)
+        saved=self.root/(ident+".sqlite3")
+        with sqlite3.connect(saved) as db:
+            db.execute("CREATE TABLE fixture(value TEXT)")
+        saved.chmod(0o600)
+        state={"state":"rolled_back","intent":None,"group":"CMS:website","id":ident,
+               "commit":self.commit,"baseline_sha256":"b"*64,"target_sha256":"c"*64}
+        m.record(run/"journal.json",state)
+        kwargs=dict(journal=self.j,backups=self.root,db_backups=self.root,
+                    socket_health=lambda:True,cms_health=lambda q:True)
+        result=m.reconcile_unstarted_cms(old,self.plan,**kwargs)
+        self.assertEqual(result["state"],"rolled_back")
+        self.assertTrue(saved.exists())

@@ -6,6 +6,7 @@ current-main source cache, fixed native group adapter and fixed socket executor.
 Root confirmation is local and the website DB remains site-owner-only.
 """
 import argparse
+import sqlite3
 import fcntl
 import hashlib
 import json
@@ -124,15 +125,40 @@ def transaction(commit,plan,*,journal=JOURNAL,backups=BACKUPS,group_handler=exec
 def reconcile_unstarted_cms(previous,plan,*,journal=JOURNAL,backups=BACKUPS,
                             db_backups=DB_BACKUPS,socket_health=current_socket_healthy,
                             cms_health=current_cms_healthy,queue=database_helper):
-    """Only clear a confirmed rollback before any CMS staging or DB work."""
+    """Reconcile only an exact confirmed rollback, preserving CMS and DB evidence."""
     if not previous or previous.get("state")!="recovery-required" or previous.get("socket_restored") is not True:
         raise ReleaseError("No confirmed pre-CMS bootstrap rollback")
     ident=previous.get("cms_id")
     if not isinstance(ident,str) or len(ident)!=32 or any(c not in "0123456789abcdef" for c in ident):
         raise ReleaseError("Invalid CMS recovery identifier")
-    for artifact in (backups/ident,db_backups/(ident+".sqlite3"),db_backups/(ident+".sqlite3.partial")):
-        if artifact.exists() or artifact.is_symlink():
-            raise ReleaseError("CMS or database transaction evidence exists; review locally")
+    run=backups/ident
+    saved_db=db_backups/(ident+".sqlite3")
+    partial=db_backups/(ident+".sqlite3.partial")
+    if partial.exists() or partial.is_symlink():
+        raise ReleaseError("Partial database snapshot requires local review")
+    if run.exists() or run.is_symlink():
+        # Accept only the fully rolled-back exact CMS transaction, never an
+        # interrupted one. Preserve the prior DB snapshot; don't overwrite DB.
+        info=run.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.geteuid() or stat.S_IMODE(info.st_mode)!=0o700:
+            raise ReleaseError("Unsafe CMS recovery directory")
+        cms_state=read_state(run/"journal.json")
+        if (not cms_state or cms_state.get("state") not in ("rolled_back","preflight_failed") or cms_state.get("intent") is not None
+                or (cms_state.get("state")=="preflight_failed" and cms_state.get("moves"))
+                or cms_state.get("id")!=ident or cms_state.get("group")!="CMS:website"
+                or cms_state.get("commit")!=previous.get("commit")
+                or cms_state.get("baseline_sha256")!=previous["cms"]["baseline_sha256"]
+                or cms_state.get("target_sha256")!=previous["cms"]["target_sha256"]):
+            raise ReleaseError("CMS transaction not demonstrably rolled back")
+        info=saved_db.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid()
+                or info.st_nlink!=1 or stat.S_IMODE(info.st_mode)!=0o600):
+            raise ReleaseError("Invalid preserved database snapshot")
+        with sqlite3.connect("file:"+str(saved_db)+"?mode=ro&immutable=1",uri=True) as db:
+            if db.execute("PRAGMA quick_check").fetchone()!=("ok",):
+                raise ReleaseError("Preserved database snapshot not healthy")
+    elif saved_db.exists() or saved_db.is_symlink():
+        raise ReleaseError("Unexpected database snapshot without CMS journal")
     if (previous["cms"]["baseline_sha256"]!=plan["cms"]["baseline_sha256"]
             or previous["socket"]["baseline_sha256"]!=plan["socket"]["baseline_sha256"]):
         raise ReleaseError("Installed source does not match pre-bootstrap baseline")
@@ -155,19 +181,22 @@ def main():
     modes.add_argument("--plan",action="store_true")
     modes.add_argument("--apply",action="store_true")
     modes.add_argument("--recover",action="store_true")
+    modes.add_argument("--complete",action="store_true")
     args=p.parse_args()
     if args.check:print("PASS guarded local website bootstrap");return
-    if os.geteuid()!=0 or not args.commit or not (args.plan or args.apply or args.recover):
+    if os.geteuid()!=0 or not args.commit or not (args.plan or args.apply or args.recover or args.complete):
         raise ReleaseError("Root console and exact commit required")
     check_host(HOST)
-    if (args.apply or args.recover) and (not os.isatty(0) or not os.isatty(1)):
+    if (args.apply or args.recover or args.complete) and (not os.isatty(0) or not os.isatty(1)):
         raise ReleaseError("Interactive root approval required")
     with os.fdopen(os.open(LOCK,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600),"rb") as locked:
         try:fcntl.flock(locked.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:raise ReleaseError("Another local release is active")
         previous=read_state()
-        if previous and previous.get("state")!="rolled_back" and not args.recover:
+        if previous and previous.get("state")!="rolled_back" and not (args.recover or args.complete):
             raise ReleaseError("Existing bootstrap journal requires review or normal Update Center")
+        if args.complete and previous and previous.get("state")=="verified":
+            raise ReleaseError("Bootstrap already verified; use normal Update Center")
         plan=inspect(args.commit)
         # Validate native ownership before installing anything, even in --plan.
         runtime_for("CMS:website",{"id":"0"*32,"action":"verify"},database_helper)
@@ -184,6 +213,10 @@ def main():
         if input("Type BOOTSTRAP "+args.commit[:12]+": ")!="BOOTSTRAP "+args.commit[:12]:
             raise ReleaseError("Local approval declined")
         fresh=inspect(args.commit)
+        if args.complete and previous and previous.get("state")!="rolled_back":
+            reconcile_unstarted_cms(previous,fresh)
+            print("PASS preserved prior rollback reconciled")
+            fresh=inspect(args.commit)
         if fresh["cms"]["baseline_sha256"]!=plan["cms"]["baseline_sha256"] or fresh["cms"]["target_sha256"]!=plan["cms"]["target_sha256"] or fresh["socket"]!=plan["socket"]:
             raise ReleaseError("Native plan changed before approval")
         result=transaction(args.commit,fresh)

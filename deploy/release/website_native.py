@@ -9,6 +9,7 @@ import pwd
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 
 from source_authority import ACCOUNT, AUTHORITY, MAX_AGE, REPOSITORY, BRANCH, read_private
@@ -23,11 +24,11 @@ MAX_DB=512*1024*1024
 ASSET={"CMS:website":"assets/live.js","AI:frontend":"manual.js"}
 
 
-def checked(command, *, data=None, timeout=30):
+def checked(command, *, data=None, timeout=30, label='fixed check'):
     result=subprocess.run(command,input=data,stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL,timeout=timeout,check=False)
     if result.returncode!=0:
-        raise BundleError("Fixed website release check failed")
+        raise BundleError("Fixed website release check failed: "+label)
 
 
 def snapshot_database(request_id, queue, *, web_uid, root=DB_BACKUPS, db_dir=DB_DIR):
@@ -102,8 +103,11 @@ def runtime_for(group,request,queue):
               ".js":("/usr/bin/node","--check","-"),
               ".sh":("/bin/bash","-n")}
     first=True
+    staged=None
 
     def lint(stage):
+        nonlocal staged
+        staged=stage
         for file in sorted(stage.rglob("*")):
             command=commands.get(file.suffix)
             if not file.is_file() or command is None:
@@ -115,7 +119,23 @@ def runtime_for(group,request,queue):
 
     def prepare():
         if group=="CMS:website" and request["action"]=="apply":
-            snapshot_database(request["id"],queue,web_uid=web.pw_uid)
+            snapshot=snapshot_database(request["id"],queue,web_uid=web.pw_uid)
+            if staged is None:
+                raise BundleError("Missing website syntax-checked staging")
+            # Test the actual candidate migration against a disposable copy of
+            # the private snapshot, under the existing site's unprivileged user.
+            # Never run a downloaded PHP program as root or touch the real DB.
+            with tempfile.TemporaryDirectory(prefix="sirus-migrate-") as name:
+                base=Path(name);base.chmod(0o711)
+                site=base/"site";shutil.copytree(staged,site);site.chmod(0o755)
+                private=base/"private";private.mkdir(mode=0o700);os.chown(private,uid,gid)
+                data=private/"data";data.mkdir(mode=0o700);os.chown(data,uid,gid)
+                clone=data/"cms.sqlite3";shutil.copyfile(snapshot,clone)
+                clone.chmod(0o600);os.chown(clone,uid,gid)
+                checked(["/usr/sbin/runuser","-u","sirusweb","--","/usr/bin/env","-i",
+                         "PATH=/usr/bin:/bin","SIRUS_CMS_PRIVATE_ROOT="+str(private),
+                         "/usr/bin/php8.3",str(site/"bin/migrate-schema.php")],
+                         timeout=120,label="isolated CMS schema migration")
 
     def activate():
         nonlocal first
@@ -124,8 +144,8 @@ def runtime_for(group,request,queue):
             first=False
             if migrate:
                 checked(["/usr/sbin/runuser","-u","sirusweb","--","/usr/bin/php8.3",
-                         str(CMS_MIGRATOR)],timeout=120)
-            checked(["/usr/bin/systemctl","reload","php8.3-fpm.service"],timeout=30)
+                         str(CMS_MIGRATOR)],timeout=120,label="CMS schema migration")
+            checked(["/usr/bin/systemctl","reload","php8.3-fpm.service"],timeout=30,label="PHP-FPM reload")
         # The AI gateway reads static files on demand. No inference or gateway
         # restart is required for this frontend-only dependency group.
 

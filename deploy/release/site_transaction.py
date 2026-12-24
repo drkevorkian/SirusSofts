@@ -193,7 +193,15 @@ def apply_group(group: str, ident: str, commit: str, root: Path, recovery: Path,
         record(journal,state)
         # A maintenance hook can stop a service. Its durable intent precedes
         # execution, so a hard lock cannot make the next plan silently proceed.
-        prepare()
+        try:
+            prepare()
+        except Exception as exc:
+            # No managed file moves have begun. Keep snapshot and journal.
+            fresh,_=capture(group,current)
+            if digest(group,fresh,complete=False)==baseline_sha:
+                state["state"]="preflight_failed";state["failed_phase"]="prepare";record(journal,state)
+            raise BundleError("Website preflight failed before file swap"
+                              +("; isolated CMS schema migration" if str(exc)=="Fixed website release check failed: isolated CMS schema migration" else "")) from exc
         fresh,_=capture(group,current)
         if digest(group,fresh,complete=False)!=baseline_sha:
             raise BundleError("Installed dependency group changed during staging")
@@ -202,6 +210,7 @@ def apply_group(group: str, ident: str, commit: str, root: Path, recovery: Path,
         moved_old=[]; moved_new=[]
         sfd,dfd,bfd=directory_fd(stage),directory_fd(detached),directory_fd(backup)
         try:
+            phase="managed-file-swap"
             try:
                 for name in sorted(old_roots|new_roots):
                     if name in old_roots:
@@ -217,17 +226,26 @@ def apply_group(group: str, ident: str, commit: str, root: Path, recovery: Path,
                         os.fsync(sfd);os.fsync(current)
                         state["moves"].append(["new",name]);state["intent"]=None;record(journal,state)
                 os.fsync(current)
+                phase="installed-digest"
                 installed,_=capture(group,current)
                 if digest(group,installed,complete=complete_target)!=target_sha:
                     raise BundleError("Installed dependency-group digest mismatch")
                 state["state"]="installed_unverified";record(journal,state)
+                phase="activate"
                 activate()
+                phase="health"
                 if health() is not True:
                     raise BundleError("Website health verification failed")
                 state["state"]="verified";record(journal,state)
                 return state
             except Exception as exc:
-                state["state"]="rollback_required";record(journal,state)
+                state["state"]="rollback_required";state["failed_phase"]=phase
+                # Only fixed, non-sensitive adapter labels can appear in UI/errors.
+                detail=str(exc)
+                if detail in ("Fixed website release check failed: CMS schema migration",
+                              "Fixed website release check failed: PHP-FPM reload"):
+                    state["failed_check"]=detail
+                record(journal,state)
                 try:
                     before_restore()
                     for name in reversed(moved_new):
@@ -251,7 +269,8 @@ def apply_group(group: str, ident: str, commit: str, root: Path, recovery: Path,
                 except Exception:
                     state["state"]="rollback_required"
                 record(journal,state)
-                raise BundleError("Website deployment failed: "+state["state"]) from exc
+                raise BundleError("Website deployment failed during "+phase+": "+state["state"]
+                                  +("; "+state["failed_check"] if "failed_check" in state else "")) from exc
         finally:
             for fd in (sfd,dfd,bfd):
                 os.close(fd)

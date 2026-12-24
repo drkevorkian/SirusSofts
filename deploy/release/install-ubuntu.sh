@@ -3,8 +3,14 @@
 set -Eeuo pipefail
 fail(){ echo "FAIL: $*" >&2; exit 1; }
 mode="${1:---check}"
-[[ $# -le 1 && ( "$mode" == --check || "$mode" == --plan || "$mode" == --install ) ]] ||
-    fail 'Usage: deploy/release/install-ubuntu.sh --check|--plan|--install'
+if [[ "$mode" == --complete ]]; then
+    [[ $# == 2 && "$2" =~ ^[0-9a-f]{40}$ ]] || fail 'Usage: --complete EXACT_COMMIT'
+    commit="$2"
+    [[ "$(git -C "$(dirname "$0")" rev-parse HEAD)" == "$commit" ]] || fail 'Checkout revision differs'
+else
+    [[ $# -le 1 && ( "$mode" == --check || "$mode" == --plan || "$mode" == --install ) ]] ||
+        fail 'Usage: deploy/release/install-ubuntu.sh --check|--plan|--install|--complete EXACT_COMMIT'
+fi
 here="$(cd "$(dirname "$0")" && pwd)"
 python3 "$here/source_executor.py" --check
 python3 "$here/ubuntu_controller.py" --check
@@ -138,3 +144,7 @@ systemctl restart sirus-release-controller.service
 systemctl is-active --quiet sirus-release-controller.service ||
     fail 'Controller failed startup; see journalctl -u sirus-release-controller'
 echo 'PASS restricted release controller started (no automatic site update triggered).'
+
+if [[ "$mode" == --complete ]]; then
+    python3 "$target/bootstrap-website.py" --complete --commit "$commit"
+fi
