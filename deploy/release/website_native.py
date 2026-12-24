@@ -78,6 +78,45 @@ def snapshot_database(request_id, queue, *, web_uid, root=DB_BACKUPS, db_dir=DB_
     return target
 
 
+def health_summary(group,receipt,wanted):
+    routes=receipt.get("routes",{}) if isinstance(receipt,dict) else {}
+    if not isinstance(routes,dict):routes={}
+    names=("cms_home","cms_asset","cms_admin") if group=="CMS:website" else ("ai_health","ai_asset")
+    fields=[]
+    for name in names:
+        row=routes.get(name,{})
+        if not isinstance(row,dict):row={}
+        status=row.get("status")
+        fields.append(name+"="+str(status if type(status) is int and 0<=status<=599 else 0))
+        for flag in ("expected_brand","protected","expected_service"):
+            if flag in row:fields.append(flag+"="+str(row[flag] is True))
+        if name.endswith("_asset"):
+            sha=row.get("sha256")
+            fields.append("asset_match="+str(isinstance(sha,str) and HEX64.fullmatch(sha) is not None and sha==wanted))
+    return " ".join(fields)
+
+
+def bounded_health(group,wanted,probe,*,pause=time.sleep):
+    """Only retry a live, protected CMS serving stale asset bytes.
+    An unprotected admin route is an immediate failure, not a grace period.
+    """
+    receipt={}
+    for delay in (0,2,4,8,16,30):
+        if delay:pause(delay)
+        good,receipt=probe()
+        if good:return True
+        routes=receipt.get("routes",{}) if isinstance(receipt,dict) else {}
+        home=routes.get("cms_home",{})
+        admin=routes.get("cms_admin",{})
+        asset=routes.get("cms_asset",{})
+        if (group!="CMS:website" or home.get("expected_brand") is not True
+                or admin.get("protected") is not True or asset.get("status")!=200
+                or asset.get("sha256")==wanted):
+            break
+    print("FAIL independent release health: "+health_summary(group,receipt,wanted),flush=True)
+    return False
+
+
 def validate_root(info,uid,allowed):
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid!=uid
             or info.st_gid not in allowed or info.st_mode&0o022):
@@ -159,14 +198,16 @@ def runtime_for(group,request,queue):
         if wanted is None:
             return False
         trusted_uid=pwd.getpwnam(ACCOUNT).pw_uid
-        try:
-            prior=read_private(RECEIPT,trusted_uid,65536).get("probe_id")
-        except (OSError,ValueError,RuntimeError):
-            prior=None
-        start=int(time.time())
-        checked(["/usr/bin/systemctl","start","sirus-release-health.service"],timeout=45)
-        latest=read_private(RECEIPT,trusted_uid,65536)
-        return verify_health(group,latest,wanted,previous_id=prior,started_at=start)
+        def probe():
+            try:
+                prior=read_private(RECEIPT,trusted_uid,65536).get("probe_id")
+            except (OSError,ValueError,RuntimeError):
+                prior=None
+            start=int(time.time())
+            checked(["/usr/bin/systemctl","start","sirus-release-health.service"],timeout=45)
+            latest=read_private(RECEIPT,trusted_uid,65536)
+            return verify_health(group,latest,wanted,previous_id=prior,started_at=start),latest
+        return bounded_health(group,wanted,probe)
 
     return Runtime(root,RECOVERY,uid,gid,lint,activate,health,prepare)
 
