@@ -135,6 +135,7 @@ def main():
         try:p=native_observation();print("PASS native inventory",[(x["component"],x["state"]) for x in p["body"]["components"]])
         except Exception as e:
             print("NATIVE INVENTORY BLOCKED:",str(e));diagnose()
+            if args.install:raise RuntimeError("Native inventory is not qualified") from e
             return
         if args.install:
             print("Waiting for neutral relay registration (rerun this same command to resume)",flush=True)
