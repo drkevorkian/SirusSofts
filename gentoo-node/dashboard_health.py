@@ -68,7 +68,7 @@ def websocket_selftest(port: int = 18080, *,
         if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
                 or info.st_size > 1024):
             return False, "Dashboard credential file permissions/size invalid"
-        secret = auth_file.read_text(encoding="utf8").strip()
+        secret = dashboard_live.current_session_secret(auth_file)
         token = dashboard_live.new_token(secret)
         key = base64.b64encode(os.urandom(16)).decode("ascii")
         with socket.create_connection(("127.0.0.1", port), timeout=4) as client:

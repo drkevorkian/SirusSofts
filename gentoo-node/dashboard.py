@@ -446,7 +446,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Missing credentials")
             username,password=base64.b64decode(auth[6:],validate=True).decode().split(":",1)
             if not(hmac.compare_digest(username,"admin") and
-                   verify(password,self.server.secret)):
+                   verify(password,self.server.password_record)):
                 raise ValueError("Invalid credentials")
         except (ValueError,UnicodeError):
             return self.reject_unread_body(401,b'{"ok":false,"error":"Admin authentication required"}',
@@ -499,7 +499,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("No auth")
             username,password=base64.b64decode(auth[6:],validate=True).decode().split(":",1)
             if not (hmac.compare_digest(username,"admin") and
-                    verify(password,self.server.secret)):
+                    verify(password,self.server.password_record)):
                 raise ValueError("Invalid")
         except (ValueError,UnicodeError):
             return self.send(401,b"Authentication required","text/plain; charset=utf-8",True)
@@ -538,6 +538,17 @@ class Handler(BaseHTTPRequestHandler):
                   "text/html; charset=utf-8")
 
 
+def configure_auth(server,password_record,auth_path=None):
+    """Keep the persistent Basic verifier separate from per-process tokens.
+
+    Every service restart retires the live/control token generation, without
+    changing the administrator credential or weakening per-request Basic auth.
+    dashboard_live.stream consumes server.secret, not the password record.
+    """
+    server.password_record=password_record
+    server.secret=dashboard_live.new_session_secret(password_record,auth_path)
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser()
     parser.add_argument("--check",action="store_true")
@@ -561,7 +572,8 @@ def main(argv=None):
     stop=threading.Event()
     threading.Thread(target=sample_loop,args=(str(db_path),stop),daemon=True).start()
     server=ThreadingHTTPServer((HOST,PORT),Handler)
-    server.config,server.secret,server.db=config,secret,str(db_path)
+    server.config,server.db=config,str(db_path)
+    configure_auth(server,secret,auth_path)
     server.pdf_key=client.load_key(config["key_file"])
     server.live_state=dashboard_live.LiveState()
     server.live_slots=threading.BoundedSemaphore(dashboard_live.MAX_CONNECTIONS)

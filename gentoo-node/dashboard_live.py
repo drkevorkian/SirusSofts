@@ -9,6 +9,11 @@ import base64
 import hashlib
 import hmac
 import json
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
 import secrets
 import select
 import struct
@@ -25,6 +30,75 @@ ALLOWED_ORIGINS = {
 ALLOWED_HOSTS = tuple(ALLOWED_ORIGINS)
 MAX_CONNECTIONS = 12
 MAX_FRAME = 2048
+
+
+def _private_record(path, *, owner, limit):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as handle:
+        info=os.fstat(handle.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=owner or
+                info.st_nlink!=1 or stat.S_IMODE(info.st_mode)!=0o600 or
+                not 0<info.st_size<=limit):
+            raise ValueError("Unsafe dashboard private record")
+        raw=handle.read(limit+1)
+        if len(raw)!=info.st_size:raise ValueError("Dashboard private record changed")
+    return raw
+
+
+def _epoch_path(auth_path):
+    return Path(auth_path).with_suffix(".session")
+
+
+def _derive_session_secret(record,epoch):
+    if not isinstance(record,str) or not re.fullmatch(r"[a-f0-9]{64}",epoch):
+        raise ValueError("Invalid dashboard session generation")
+    return hmac.new(record.encode(),b"gentoo-dashboard-session-v1\n"+epoch.encode(),hashlib.sha256).hexdigest()
+
+
+def new_session_secret(record,auth_path=None):
+    """Fresh process generation; publish only to the existing local private owner.
+
+    Diagnostics read the local epoch plus the existing password verifier. The
+    browser receives neither; no old signed tokens are valid after restart.
+    """
+    epoch=secrets.token_hex(32)
+    if auth_path is not None:
+        auth_path=Path(auth_path)
+        owner=os.geteuid()
+        if auth_path.parent.resolve(strict=True)!=auth_path.parent:
+            raise ValueError("Unsafe dashboard credential directory")
+        info=auth_path.parent.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid!=owner
+                or stat.S_IMODE(info.st_mode)!=0o700):
+            raise ValueError("Unsafe dashboard credential directory")
+        if _private_record(auth_path,owner=owner,limit=1024).decode().strip()!=record:
+            raise ValueError("Dashboard password record changed")
+        target=_epoch_path(auth_path)
+        if target.exists() or target.is_symlink():
+            _private_record(target,owner=owner,limit=64)
+        fd,name=tempfile.mkstemp(prefix=".dashboard-session-",dir=target.parent)
+        try:
+            with os.fdopen(fd,"wb") as handle:
+                os.fchmod(handle.fileno(),0o600)
+                handle.write(epoch.encode());handle.flush();os.fsync(handle.fileno())
+            os.replace(name,target)
+            parent=os.open(target.parent,os.O_DIRECTORY|os.O_RDONLY|os.O_NOFOLLOW)
+            try:os.fsync(parent)
+            finally:os.close(parent)
+        finally:
+            if os.path.exists(name):os.unlink(name)
+    return _derive_session_secret(record,epoch)
+
+
+def current_session_secret(auth_path):
+    """Local diagnostics only. No fallback to the persistent password hash."""
+    auth_path=Path(auth_path)
+    owner=auth_path.lstat().st_uid
+    if os.geteuid() not in (0,owner):
+        raise ValueError("Private dashboard session generation unavailable")
+    record=_private_record(auth_path,owner=owner,limit=1024).decode().strip()
+    epoch=_private_record(_epoch_path(auth_path),owner=owner,limit=64).decode()
+    return _derive_session_secret(record,epoch)
 
 
 def b64(raw: bytes) -> str:

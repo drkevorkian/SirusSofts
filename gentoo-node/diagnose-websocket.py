@@ -142,7 +142,8 @@ def main() -> int:
         print("PASS public WebSocket diagnostic imports and CLI")
         return 0
     try:
-        record = load_auth(args.auth_file)
+        load_auth(args.auth_file)
+        record = dashboard_live.current_session_secret(args.auth_file)
     except (OSError, ValueError, UnicodeError):
         print("FAIL Cannot securely read the existing Gentoo dashboard credential")
         return 2
