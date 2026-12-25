@@ -1,0 +1,20 @@
+[Unit]
+Description=Separately enrolled outbound source release mailbox
+After=network-online.target sirus-release-controller.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sirusbridge
+Group=sirusbridge
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/sirus-release/release_mailbox_client.py
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sirus-remote-release/owner-inbox
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

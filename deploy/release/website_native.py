@@ -17,6 +17,7 @@ from source_health import RECEIPT, verify as verify_health
 from source_bundles import BundleError, digest as group_digest, HEX40, HEX64
 from site_transaction import capture, directory_fd, require_clear_recovery
 from website_adapter import Runtime, LOCATIONS, RECOVERY, execute
+from cms_session_store import require_scope, rotate
 
 DB_DIR=Path("/home/sirusweb/web/sirussofts.com/private/sirus-cms/data")
 DB_BACKUPS=Path("/var/lib/sirussofts/source-db-backups")
@@ -137,6 +138,8 @@ def runtime_for(group,request,queue):
         try:allowed.add(grp.getgrnam("www-data").gr_gid)
         except KeyError:pass
     validate_root(info,uid,allowed)
+    if group=="CMS:website":
+        require_scope(web.pw_uid,web.pw_gid)
     # Require real interpreter syntax checks rather than silently skipping.
     commands={".php":("/usr/bin/php8.3","-n","-l"),
               ".js":("/usr/bin/node","--check","-"),
@@ -184,6 +187,9 @@ def runtime_for(group,request,queue):
             if migrate:
                 checked(["/usr/sbin/runuser","-u","sirusweb","--","/usr/bin/php8.3",
                          str(CMS_MIGRATOR)],timeout=120,label="CMS schema migration")
+            # PHP session data survives a reload. Rotate only the independently
+            # enrolled CMS pool store, including on source rollback.
+            rotate(web.pw_uid,web.pw_gid)
             checked(["/usr/bin/systemctl","reload","php8.3-fpm.service"],timeout=30,label="PHP-FPM reload")
         # The AI gateway reads static files on demand. No inference or gateway
         # restart is required for this frontend-only dependency group.
@@ -236,6 +242,9 @@ def group_inventory(*,now=None):
         if not isinstance(target,str) or not HEX64.fullmatch(target):
             continue
         try:
+            if group=="CMS:website":
+                web=pwd.getpwnam("sirusweb")
+                require_scope(web.pw_uid,web.pw_gid)
             require_clear_recovery(group,RECOVERY)
             fd=directory_fd(root)
             try:
@@ -243,7 +252,7 @@ def group_inventory(*,now=None):
             finally:
                 os.close(fd)
             baseline=group_digest(group,entries,complete=False)
-        except (BundleError,OSError):
+        except (BundleError,OSError,ValueError):
             continue
         rows.append({"group":group,"commit":authority["commit"],
                      "target_sha256":target,"baseline_sha256":baseline,

@@ -121,11 +121,46 @@ class LocalLedger:
                        result_code='operator_review_required',updated_at=?
                        WHERE state='running'""",(now,))
 
+    def inventory_state(self):
+        # Unresolved recovery or a running local operation cannot appear ready.
+        states={r[0] for r in self.db.execute("SELECT DISTINCT state FROM releases WHERE host=?",(self.host,))}
+        if states.intersection(("failed","interrupted")):return "recovery_required"
+        if "running" in states:return "running"
+        return "idle"
+
     def receipt(self,ident):
         row=self.db.execute("""SELECT id,plan_id,host,component,action,state,
                              updated_at,result_code FROM releases WHERE id=? AND host=?""",
                             (ident,self.host)).fetchone()
         return dict(row) if row else None
+
+    def refuse_expired(self,request,*,now):
+        """Record authenticated expired apply as terminal failure, never execute.
+
+        Caller independently verifies signed original proof. Record its exact
+        fingerprint and actual refusal time, not a fabricated earlier execution.
+        """
+        if type(now) is not int or now<=request["expires_at"] or request["action"]!="apply":
+            raise RemoteReleaseError("Only already-expired apply may be refused")
+        validate(request,self.host,now=request["issued_at"])
+        fingerprint=hashlib.sha256(canonical(request)).hexdigest()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            prior=self.db.execute("SELECT * FROM releases WHERE id=?",(request["id"],)).fetchone()
+            if prior:
+                if prior["request_sha256"]!=fingerprint or prior["host"]!=self.host or prior["state"]=="running":
+                    raise RemoteReleaseError("Unresolved or conflicting prior release")
+            else:
+                self.db.execute("""INSERT INTO releases
+                    VALUES(?,?,?,?,?,?,?,?,?,'failed',?,'expired_owner_proof_not_executed')""",
+                    (request["id"],request["plan_id"],self.host,request["component"],
+                     request["action"],fingerprint,request["commit"],request["target_sha256"],
+                     request["baseline_sha256"],now))
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+        return self.receipt(request["id"])
 
     def run(self,request,*,authorize,execute,now=None):
         now=int(time.time()) if now is None else int(now)

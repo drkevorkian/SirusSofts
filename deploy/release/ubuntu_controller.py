@@ -26,6 +26,8 @@ from source_authority import verify as verify_source_authority
 from source_bundles import PREFIXES, HEX40, HEX64
 from site_transaction import ID
 from website_native import execute_native, group_inventory
+from ubuntu_release_inventory import publish_optional
+from ubuntu_owner_bridge import optional as owner_bridge_optional
 
 RUNNING = True
 
@@ -201,7 +203,7 @@ def load_authorized_release(host, ident, plan):
 
 def process_privileged(*, queue=database_helper, loader=None,
                        restorer=release_from_backup, installer=apply,
-                       undo=rollback, group_handler=None, now=None):
+                       undo=rollback, group_handler=None, now=None, owner_bridge=None):
     """One root-managed deployment with unprivileged persistence only."""
     response = queue("next")
     request = response.get("request")
@@ -216,10 +218,17 @@ def process_privileged(*, queue=database_helper, loader=None,
     state = "done"
     result = {}
     error = ""
+    binding = None
     try:
         # Custom loader is used only by deterministic local fixtures. The real
         # entry point always validates the metadata returned by the site owner.
         plan = checked_plan(request,response.get("plan"),now=now) if loader is None else response.get("plan")
+        # Optional root-only correlation cannot supply or change CMS approval.
+        if owner_bridge is not None and loader is None:
+            try:
+                binding = owner_bridge.bind(request,plan)
+            except (RuntimeError,OSError,ValueError,KeyError):
+                print("Local Ubuntu owner binding unavailable",flush=True)
         if isinstance(plan,dict) and plan.get("source_path") in PREFIXES:
             if group_handler is None:
                 raise ReleaseError("Website dependency-group executor not enrolled")
@@ -244,6 +253,11 @@ def process_privileged(*, queue=database_helper, loader=None,
         result = {}
     queue("finish", request_id=request["id"], state=state,
           result=result, error=error)
+    if binding is not None:
+        try:
+            owner_bridge.complete(binding,execution_failed=state=="failed")
+        except (RuntimeError,OSError,ValueError,KeyError):
+            print("Local Ubuntu owner receipt pending recovery",flush=True)
     print(f"release={request['plan_id']} request={request['id']} "
           f"action={request['action']} state={state}", flush=True)
     return state
@@ -270,6 +284,7 @@ def main():
     # doing so could create root-owned WAL/SHM files and break the website.
     database_helper("recover")
     last_inventory=0
+    last_private_inventory=0
     while RUNNING:
         fd=os.open(LOCK,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
         with os.fdopen(fd,"rb") as locked:
@@ -284,8 +299,26 @@ def main():
                         database_helper("report-groups",groups=group_inventory())
                     except (ReleaseError,RuntimeError,OSError,KeyError,ValueError):
                         print("Website group inventory not ready",flush=True)
-                process_privileged(group_handler=lambda request,plan:
-                    execute_native(request,plan,queue=database_helper))
+                owner_bridge=None
+                try:
+                    owner_bridge=owner_bridge_optional()
+                    if owner_bridge is not None:
+                        owner_bridge.recover()
+                except (RuntimeError,OSError,ValueError,KeyError,ImportError):
+                    owner_bridge=None
+                    print("Local Ubuntu owner intent unavailable",flush=True)
+                outcome=process_privileged(group_handler=lambda request,plan:
+                    execute_native(request,plan,queue=database_helper),owner_bridge=owner_bridge)
+                # Read-only, optional separate root-owned inventory. Failure
+                # must not prevent the existing independent CMS queue working.
+                if outcome is not None or time.monotonic()-last_private_inventory>=60:
+                    last_private_inventory=time.monotonic()
+                    try:
+                        publish_optional()
+                        if owner_bridge is not None:
+                            owner_bridge.publish_transport_inventory()
+                    except (RuntimeError,OSError,ValueError):
+                        print("Private source inventory unavailable",flush=True)
         if args.once:
             break
         time.sleep(args.interval)

@@ -17,7 +17,7 @@ python3 "$here/ubuntu_controller.py" --check
 python3 "$here/source_authority.py" --check
 python3 "$here/source_health.py" --check
 python3 "$here/bootstrap-website.py" --check
-python3 - "$here/source_executor.py" "$here/ubuntu_controller.py" "$here/source_authority.py" "$here/source_bundles.py" "$here/site_transaction.py" "$here/website_adapter.py" "$here/website_native.py" "$here/source_health.py" "$here/db_queue.py" <<'PY'
+python3 - "$here/source_executor.py" "$here/ubuntu_controller.py" "$here/source_authority.py" "$here/source_bundles.py" "$here/site_transaction.py" "$here/website_adapter.py" "$here/website_native.py" "$here/cms_session_store.py" "$here/source_health.py" "$here/db_queue.py" "$here/remote_protocol.py" "$here/release_inventory.py" "$here/ubuntu_release_inventory.py" "$here/owner_release_intent.py" "$here/ubuntu_owner_bridge.py" "$here/release_mailbox_client.py" <<'PY'
 import ast,sys
 for name in sys.argv[1:]:
     ast.parse(open(name,encoding='utf8').read())
@@ -28,6 +28,16 @@ if [[ "$mode" == --check ]]; then exit 0; fi
 . /etc/os-release
 [[ "${ID:-}" == ubuntu ]] || fail 'Ubuntu only'
 id sirusweb >/dev/null || fail 'Hestia website user missing'
+# Refuse to upgrade the controller until the independently enrolled, dedicated
+# application-session store is proven. Never change a shared PHP pool here.
+python3 - "$here" <<'CMS_SESSION_SCOPE'
+import pwd,sys
+sys.path.insert(0,sys.argv[1])
+from cms_session_store import require_scope
+web=pwd.getpwnam("sirusweb")
+require_scope(web.pw_uid,web.pw_gid)
+print("PASS independently qualified CMS session pool")
+CMS_SESSION_SCOPE
 db=/home/sirusweb/web/sirussofts.com/private/sirus-cms/data/cms.sqlite3
 nodes=/home/sirusweb/web/sirussofts.com/private/sirus-cms/nodes
 [[ -f "$db" && ! -L "$db" && -d "$nodes" && ! -L "$nodes" ]] ||
@@ -51,7 +61,7 @@ unit=/etc/systemd/system/sirus-release-controller.service
 if [[ -f "$unit" ]] && ! cmp -s "$unit" "$here/sirus-release-controller.service"; then
     fail 'Installed systemd unit differs from reviewed template'
 fi
-for script in source_executor.py ubuntu_controller.py db_queue.py source_authority.py source_bundles.py site_transaction.py website_adapter.py website_native.py source_health.py bootstrap-website.py; do
+for script in source_executor.py ubuntu_controller.py db_queue.py source_authority.py source_bundles.py site_transaction.py website_adapter.py website_native.py cms_session_store.py source_health.py bootstrap-website.py remote_protocol.py release_inventory.py ubuntu_release_inventory.py owner_release_intent.py ubuntu_owner_bridge.py release_mailbox_client.py; do
     if [[ -e "$target/$script" || -L "$target/$script" ]]; then
         [[ -f "$target/$script" && ! -L "$target/$script" &&
            "$(stat -c %U:%G "$target/$script")" == root:root ]] ||
@@ -63,11 +73,12 @@ done
 authunit=/etc/systemd/system/sirus-release-authority.service
 authtimer=/etc/systemd/system/sirus-release-authority.timer
 healthunit=/etc/systemd/system/sirus-release-health.service
+mailunit=/etc/systemd/system/sirus-owner-release-mailbox.service
 authdir=/var/lib/sirus-release-authority
-for file in "$authunit" "$authtimer" "$healthunit"; do
+for file in "$authunit" "$authtimer" "$healthunit" "$mailunit"; do
     [[ ! -L "$file" ]] || fail "Unsafe authority unit: $file"
 done
-for pair in "$authunit:sirus-release-authority.service" "$authtimer:sirus-release-authority.timer" "$healthunit:sirus-release-health.service"; do
+for pair in "$authunit:sirus-release-authority.service" "$authtimer:sirus-release-authority.timer" "$healthunit:sirus-release-health.service" "$mailunit:sirus-owner-release-mailbox.service"; do
     file="${pair%%:*}"; template="${pair#*:}"
     if [[ -e "$file" ]]; then
         [[ -f "$file" && "$(stat -c %U:%G "$file")" == root:root ]] &&
@@ -114,14 +125,16 @@ install -d -m 0755 -o root -g root /usr/local/libexec
 install -d -m 0755 -o root -g root "$target"
 install -d -m 0700 -o root -g root /var/lib/sirussofts
 install -d -m 0700 -o root -g root /var/lib/sirussofts/source-releases
-for script in source_executor.py ubuntu_controller.py db_queue.py source_authority.py source_bundles.py site_transaction.py website_adapter.py website_native.py source_health.py bootstrap-website.py; do
+for script in source_executor.py ubuntu_controller.py db_queue.py source_authority.py source_bundles.py site_transaction.py website_adapter.py website_native.py cms_session_store.py source_health.py bootstrap-website.py remote_protocol.py release_inventory.py ubuntu_release_inventory.py owner_release_intent.py ubuntu_owner_bridge.py release_mailbox_client.py; do
     file="$target/$script"
     if [[ -f "$file" ]]; then
         cp -p "$file" "$file.before-controller-$(date +%s)"
     fi
-    # Only the DB helper runs as sirusweb. Root owns every deployed script.
+    # Only the DB helper runs as sirusweb; the independent source/health
+    # services and separately enrolled outbound mailbox are unprivileged.
+    # Root owns every deployed script. The mailbox code contains no keys.
     file_mode=0700
-    [[ "$script" == db_queue.py || "$script" == source_authority.py || "$script" == source_bundles.py || "$script" == source_health.py ]] && file_mode=0755
+    [[ "$script" == db_queue.py || "$script" == source_authority.py || "$script" == source_bundles.py || "$script" == source_health.py || "$script" == release_mailbox_client.py ]] && file_mode=0755
     install -m "$file_mode" -o root -g root "$here/$script" "$file"
 done
 if [[ ! -f "$unit" ]]; then
@@ -134,6 +147,8 @@ install -d -m 0700 -o sirusrelease -g sirusrelease "$authdir"
 install -m 0644 -o root -g root "$here/sirus-release-authority.service" "$authunit"
 install -m 0644 -o root -g root "$here/sirus-release-authority.timer" "$authtimer"
 install -m 0644 -o root -g root "$here/sirus-release-health.service" "$healthunit"
+install -m 0644 -o root -g root "$here/sirus-owner-release-mailbox.service" "$mailunit"
+# Optional mailbox stays disabled until separately enrolled and qualified.
 systemctl daemon-reload
 systemctl start sirus-release-authority.service
 [[ -f "$authdir/current.json" && ! -L "$authdir/current.json" ]] ||
