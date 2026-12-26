@@ -6,7 +6,9 @@ trusted release manifest, lint/health adapters, and a private same-filesystem
 recovery directory. Existing unmanaged top-level paths are excluded from swaps.
 """
 from __future__ import annotations
+import errno
 import hashlib
+import secrets
 import json
 import os
 from pathlib import Path
@@ -149,6 +151,56 @@ def require_clear_recovery(group, recovery):
             raise BundleError("Interrupted group release requires local recovery: "+run.name)
 
 
+def move_managed(group,name,src_fd,dst_fd):
+    """Keep normal atomic renames. For flat AI assets only, safely bridge EXDEV
+    between systemd read-write bind mounts; retain the durable move intent.
+    """
+    try:
+        os.rename(name,name,src_dir_fd=src_fd,dst_dir_fd=dst_fd)
+        return
+    except OSError as exc:
+        if exc.errno!=errno.EXDEV or group!="AI:frontend" or not allowed(group,name):
+            raise
+    info=os.stat(name,dir_fd=src_fd,follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or not 0<info.st_size<=MAX_FILE:
+        raise BundleError("Unsafe cross-mount AI asset")
+    src=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=src_fd)
+    temp=".release-copy-"+secrets.token_hex(16)
+    linked=False
+    try:
+        with os.fdopen(src,"rb") as stream:
+            actual=os.fstat(stream.fileno())
+            if (actual.st_dev,actual.st_ino,actual.st_size)!=(info.st_dev,info.st_ino,info.st_size):
+                raise BundleError("Cross-mount source changed")
+            raw=stream.read(MAX_FILE+1)
+            if len(raw)!=info.st_size:raise BundleError("Cross-mount source size changed")
+        dest=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=dst_fd)
+        with os.fdopen(dest,"wb") as f:
+            os.fchown(f.fileno(),info.st_uid,info.st_gid)
+            os.fchmod(f.fileno(),stat.S_IMODE(info.st_mode))
+            f.write(raw);f.flush();os.fsync(f.fileno())
+        # No replacement of existing destination. The completed copy is
+        # named atomically inside its own mount and synced before unlink.
+        os.link(temp,name,src_dir_fd=dst_fd,dst_dir_fd=dst_fd,follow_symlinks=False)
+        linked=True
+        os.unlink(temp,dir_fd=dst_fd)
+        os.fsync(dst_fd)
+        current=os.stat(name,dir_fd=src_fd,follow_symlinks=False)
+        if (current.st_dev,current.st_ino,current.st_size,current.st_mtime_ns,current.st_ctime_ns)!=(info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns):
+            raise BundleError("Cross-mount source changed before removal")
+        os.unlink(name,dir_fd=src_fd)
+        # Caller records the completed move and syncs both directories.
+    except BaseException:
+        if linked:
+            try:os.stat(name,dir_fd=src_fd,follow_symlinks=False)
+            except FileNotFoundError:pass # preserve completed destination
+            else:os.unlink(name,dir_fd=dst_fd)
+        raise
+    finally:
+        try:os.unlink(temp,dir_fd=dst_fd)
+        except FileNotFoundError:pass
+
+
 def apply_group(group: str, ident: str, commit: str, root: Path, recovery: Path,
                 baseline_sha: str, target_sha: str, entries: list[Entry],
                 contents: dict[str,bytes], *, uid: int, gid: int, lint, activate, health,
@@ -215,13 +267,13 @@ def apply_group(group: str, ident: str, commit: str, root: Path, recovery: Path,
                 for name in sorted(old_roots|new_roots):
                     if name in old_roots:
                         state["intent"]=["old",name];record(journal,state)
-                        os.rename(name,name,src_dir_fd=current,dst_dir_fd=dfd)
+                        move_managed(group,name,current,dfd)
                         moved_old.append(name)
                         os.fsync(current);os.fsync(dfd)
                         state["moves"].append(["old",name]);state["intent"]=None;record(journal,state)
                     if name in new_roots:
                         state["intent"]=["new",name];record(journal,state)
-                        os.rename(name,name,src_dir_fd=sfd,dst_dir_fd=current)
+                        move_managed(group,name,sfd,current)
                         moved_new.append(name)
                         os.fsync(sfd);os.fsync(current)
                         state["moves"].append(["new",name]);state["intent"]=None;record(journal,state)
@@ -250,12 +302,12 @@ def apply_group(group: str, ident: str, commit: str, root: Path, recovery: Path,
                     before_restore()
                     for name in reversed(moved_new):
                         state["intent"]=["restore-remove",name];record(journal,state)
-                        os.rename(name,name,src_dir_fd=current,dst_dir_fd=sfd)
+                        move_managed(group,name,current,sfd)
                         os.fsync(current);os.fsync(sfd)
                         state["intent"]=None;record(journal,state)
                     for name in moved_old:
                         state["intent"]=["restore-baseline",name];record(journal,state)
-                        os.rename(name,name,src_dir_fd=bfd,dst_dir_fd=current)
+                        move_managed(group,name,bfd,current)
                         os.fsync(bfd);os.fsync(current)
                         state["intent"]=None;record(journal,state)
                     os.fsync(current)
@@ -266,6 +318,9 @@ def apply_group(group: str, ident: str, commit: str, root: Path, recovery: Path,
                     if health() is not True:
                         raise BundleError("Restored website health verification failed")
                     state["state"]="rolled_back"
+                    # Exact baseline readback and health succeeded; no dangling
+                    # move intent remains after fully verified rollback.
+                    state["intent"]=None
                 except Exception:
                     state["state"]="rollback_required"
                 record(journal,state)
