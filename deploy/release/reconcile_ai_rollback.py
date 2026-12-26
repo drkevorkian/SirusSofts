@@ -15,7 +15,7 @@ def require(ok,msg):
 def private(path,mode=0o600):
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,"rb") as f:
-        s=os.fstat(f.fileno());require(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1 and stat.S_IMODE(s.st_mode)==mode and 0<s.st_size<=65536,"Unsafe root evidence file")
+        s=os.fstat(f.fileno());require(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1 and stat.S_IMODE(s.st_mode)==mode and 0<s.st_size<=65536,"Unsafe root evidence file: "+str(path))
         raw=f.read(65537);require(len(raw)==s.st_size,"Evidence changed");return raw
 def atomic(path,raw,mode):
     fd,tmp=tempfile.mkstemp(prefix=".reviewed-ai-",dir=path.parent)
@@ -46,7 +46,7 @@ def main():
     check_host(HOST)
     replacement=a.replacement.read_bytes();require(sha(replacement)==NEW,"Replacement source pin differs")
     compile(replacement,"site_transaction.py","exec")
-    live=LIVE/"site_transaction.py";old=private(live,0o644);require(sha(old) in (OLD,NEW),"Unexpected installed transaction module")
+    live=LIVE/"site_transaction.py";old=private(live,0o700);require(sha(old) in (OLD,NEW),"Unexpected installed transaction module")
     fd=os.open(LOCK,os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,"rb") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
@@ -84,7 +84,7 @@ def main():
         if sha(old)==OLD:
             backup=Path(tempfile.mkdtemp(prefix="ai-transaction-before-",dir="/root"))
             (backup/"site_transaction.py").write_bytes(old);(backup/"site_transaction.py").chmod(0o600)
-            atomic(live,replacement,0o644)
+            atomic(live,replacement,0o700)
         j["intent"]=None;j["reconciled_from_sha256"]=sha(original);record(journal,j)
         checked=int(time.time())
         proof={"schema":1,"id":a.request,"host":HOST,"state":"rolled_back","checked_at":checked,
