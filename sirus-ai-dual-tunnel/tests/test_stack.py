@@ -289,10 +289,13 @@ class TestSirusAI(unittest.TestCase):
                     with self.assertRaises(urllib.error.HTTPError) as e:
                         urllib.request.urlopen(req,timeout=3)
                     self.assertEqual(e.exception.code,403)
-                    status,_=request('http://127.0.0.1:%d/internal/push'%out_server.server_port,
-                                     {'job_id':job_id,'seq':3,'type':'completed','content':'different','worker':'cpu'},
-                                     {'X-Sirus-AI-Token':secret.read_text()})
-                    self.assertEqual(status,200)
+                    # Existing gateway replay fencing rejects a different payload
+                    # at an already-delivered sequence, preserving the original.
+                    with self.assertRaises(urllib.error.HTTPError) as conflict:
+                        request('http://127.0.0.1:%d/internal/push'%out_server.server_port,
+                                {'job_id':job_id,'seq':3,'type':'completed','content':'different','worker':'cpu'},
+                                {'X-Sirus-AI-Token':secret.read_text()})
+                    self.assertEqual(conflict.exception.code,409)
                     with out.connect(dbout) as con:
                         self.assertEqual(con.execute('SELECT count(*) FROM events WHERE job_id=?',(job_id,)).fetchone()[0],3)
                 finally:

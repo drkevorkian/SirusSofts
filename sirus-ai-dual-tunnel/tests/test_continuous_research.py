@@ -337,6 +337,24 @@ class ContinuousResearchTests(unittest.TestCase):
         for lease in leases:
             self.assertTrue(self.research.finish(lease,"draft",lease["target"]))
 
+    def test_windows_and_nvidia_have_distinct_fenced_leases(self):
+        self.add_doc()
+        with sqlite3.connect(self.pdf) as db:
+            db.execute("INSERT INTO excerpts VALUES(?,?,?,?)",(SHA,3,1,"Second fixture section."))
+            db.execute("UPDATE documents SET pages=3,excerpts=2 WHERE sha256=?",(SHA,))
+        self.research.inventory()
+        self.research.control("configure",value={"target":"auto","background_concurrency":2})
+        self.research.control("enable")
+        workers=("nvidia","windows")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            leases=list(pool.map(lambda w:self.research.claim(worker=w,model_id=ai.DEFAULT_MODEL),workers))
+        self.assertTrue(all(leases))
+        self.assertNotEqual(leases[0]["id"],leases[1]["id"])
+        self.assertIsNone(self.research.claim(worker="windows",model_id=ai.DEFAULT_MODEL))
+        self.assertEqual({x["worker"] for x in self.research.status()["worker_counts"]},set(workers))
+        for lease in leases:
+            self.assertTrue(self.research.finish(lease,"draft",lease["target"]))
+
     def test_status_expired_lease_is_not_active_or_mutated(self):
         self.add_doc()
         with sqlite3.connect(self.pdf) as db:

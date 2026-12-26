@@ -425,17 +425,32 @@ def choose_mac_chat_worker(target, model_id):
     return 'mac', MAC_RESEARCH
 
 
+def choose_windows_chat_worker(target, model_id, use_manuals, has_extra_knowledge,
+                               *, windows_approved_manuals=False, wait=True):
+    # Only an enrolled, currently available worker; separately configured
+    # private knowledge stays local. Never wait behind a background lease
+    # in hybrid mode when another local worker can handle chat.
+    if (target != 'auto' or (use_manuals and windows_approved_manuals is not True)
+            or has_extra_knowledge or WINDOWS_CHAT_CLIENT is None
+            or not WINDOWS_CHAT_CLIENT.available()):
+        return None
+    lock = worker_slot(WINDOWS_CHAT)
+    if not lock.acquire(blocking=wait):
+        return None
+    try:
+        if worker_healthy(WINDOWS_CHAT) and model_id in local_model_ids(WINDOWS_CHAT):
+            return 'windows', WINDOWS_CHAT
+    finally:
+        lock.release()
+    return None
+
+
 def choose_private_chat_worker(target, model_id, use_manuals, has_extra_knowledge,
                                *, windows_approved_manuals=False):
-    # An explicit local opt-in covers approved excerpts, not any separately
-    # configured knowledge file. Keep the library and retrieval on Gen Two.
-    if (target == 'auto' and (not use_manuals or windows_approved_manuals is True)
-            and not has_extra_knowledge
-            and WINDOWS_CHAT_CLIENT is not None and WINDOWS_CHAT_CLIENT.available()):
-        with worker_slot(WINDOWS_CHAT):
-            if worker_healthy(WINDOWS_CHAT) and model_id in local_model_ids(WINDOWS_CHAT):
-                return 'windows', WINDOWS_CHAT
-    return choose_mac_chat_worker(target, model_id)
+    selected = choose_windows_chat_worker(
+        target, model_id, use_manuals, has_extra_knowledge,
+        windows_approved_manuals=windows_approved_manuals)
+    return selected or choose_mac_chat_worker(target, model_id)
 
 
 def add_event(con, job_id, seq, kind, content='', worker=''):
@@ -731,11 +746,13 @@ class OutputDispatchStatus:
 class Engine:
     def __init__(self, db, secret, gpu_percent=90, knowledge_file=None, *,
                  gpu_only=False, interactive_amd2=False, sampling_profile=DEFAULT_SAMPLING,
-                 manual_index=None, mac_chat_only=False, windows_approved_manuals=False):
-        if mac_chat_only and (gpu_only or interactive_amd2):
-            raise ValueError('Mac-only chat is incompatible with GPU-only or interactive AMD2')
-        if windows_approved_manuals and not mac_chat_only:
+                 manual_index=None, mac_chat_only=False, windows_approved_manuals=False,
+                 windows_hybrid=False):
+        if mac_chat_only and (gpu_only or interactive_amd2 or windows_hybrid):
+            raise ValueError('Mac-only chat is incompatible with GPU-only, interactive AMD2 or hybrid Windows')
+        if windows_approved_manuals and not (mac_chat_only or windows_hybrid):
             raise ValueError('Approved Windows manuals require private chat mode')
+        self.windows_hybrid = windows_hybrid
         self.windows_approved_manuals = windows_approved_manuals
         if type(sampling_profile) is not SamplingProfile:
             raise ValueError('Invalid local sampling profile')
@@ -1040,6 +1057,9 @@ class Engine:
             return False
         if worker=='amd2' and not amd2_research_enabled():
             return False
+        if worker=='windows' and not (getattr(self,'windows_hybrid',False)
+                and WINDOWS_CHAT_CLIENT is not None and WINDOWS_CHAT_CLIENT.available()):
+            return False
         endpoint=RESEARCH_WORKERS[worker]
         # An occupied interactive/explicit research endpoint is not eligible
         # for another background lease. Never queue multiple passes on it.
@@ -1073,11 +1093,25 @@ class Engine:
             if not mac_research_enabled():
                 raise RuntimeError('Mac research opt-in was revoked')
             worker,endpoint='mac',MAC_RESEARCH
+        elif target=='windows':
+            if not (getattr(self,'windows_hybrid',False)
+                    and RESEARCH_WORKERS.get('windows') == WINDOWS_CHAT
+                    and WINDOWS_CHAT_CLIENT is not None and WINDOWS_CHAT_CLIENT.available()):
+                raise RuntimeError('Windows research is not currently admitted')
+            worker,endpoint='windows',WINDOWS_CHAT
         else:
             worker,endpoint=choose_worker(job_id,target,self.gpu_percent,model_id=model_id,
                                           preferred_gpu='nvidia',gpu_only=getattr(self,'gpu_only',False))
+        budget=2048
+        if worker=='windows':
+            # The enrolled worker may run a smaller context than Gentoo.
+            # Do not silently truncate source text or ask for more output
+            # than the measured remaining window.
+            budget=min(budget,worker_context_size(endpoint)-worker_prompt_tokens(endpoint,messages)-32)
+            if budget<256:
+                raise RuntimeError('Windows research context cannot fit the complete source section')
         content,metrics=chat(endpoint,messages,timeout=180,model_id=model_id,
-                             max_tokens=2048,include_metrics=True)
+                             max_tokens=budget,include_metrics=True)
         return content,worker,metrics
 
     def research_loop(self):
@@ -1165,7 +1199,13 @@ class Engine:
                     target, model_id, use_manuals, self.knowledge is not None and not skip_knowledge,
                     windows_approved_manuals=getattr(self, 'windows_approved_manuals', False))
             else:
-                worker, url = choose_worker(job_id, target, self.gpu_percent, **policy)
+                selected = None
+                if getattr(self,'windows_hybrid',False):
+                    selected = choose_windows_chat_worker(
+                        target, model_id, use_manuals, self.knowledge is not None and not skip_knowledge,
+                        windows_approved_manuals=getattr(self,'windows_approved_manuals',False),
+                        wait=False)
+                worker, url = selected or choose_worker(job_id, target, self.gpu_percent, **policy)
             with db_connect(self.db) as con:
                 con.execute('UPDATE jobs SET worker=? WHERE id=?', (worker, job_id))
                 add_event(con, job_id, 2, 'started', '', worker)
@@ -1188,7 +1228,10 @@ class Engine:
                     # ambiguous timeout, never duplicate a submitted job.
                     if fit_completed:
                         raise RuntimeError('Windows inference did not complete') from exc
-                    worker, url = choose_mac_chat_worker(target, model_id)
+                    if getattr(self,'mac_chat_only',False):
+                        worker, url = choose_mac_chat_worker(target, model_id)
+                    else:
+                        worker, url = choose_worker(job_id,target,self.gpu_percent,**policy)
                 else:
                     if not fit_completed:
                         raise
@@ -1339,14 +1382,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path in ('/healthz', '/api/in/health'):
             mac_only = getattr(self.server.engine, 'mac_chat_only', False) is True
             workers = {'mac': MAC_RESEARCH} if mac_only else {'cpu': CPU, 'nvidia': NVIDIA, 'amd': AMD}
-            if mac_only and WINDOWS_CHAT_CLIENT is not None:
+            if (mac_only or getattr(self.server.engine,'windows_hybrid',False)) and WINDOWS_CHAT_CLIENT is not None:
                 workers['windows'] = WINDOWS_CHAT
             healthy={key:worker_healthy(url) for key,url in workers.items()}
             models={key:local_model_ids(url) if healthy[key] else [] for key,url in workers.items()}
             dispatcher = getattr(self.server.engine, 'output_dispatch_status', None)
             delivery = (dispatcher.snapshot() if dispatcher is not None else
                         {'state': 'starting', 'ready': False, 'backlog': None})
-            allowed_workers = ('nvidia', 'amd') if getattr(self.server.engine, 'gpu_only', False) else workers
+            allowed_workers = tuple(w for w in workers if w in ('nvidia','amd','windows')) if getattr(self.server.engine, 'gpu_only', False) else workers
             ready = any(models[worker] for worker in allowed_workers) and delivery['ready']
             # Keep the inventory/liveness HTTP contract for existing CMS clients.
             status = 'ok' if self.path == '/healthz' or ready else 'degraded'
@@ -1356,7 +1399,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 'coordinator_os':coordinator_os,
                 'worker_os':observed_worker_os(workers,coordinator_os),
                 'inference_host': ('Private enrolled workers via coordinator loopback'
-                    if mac_only else 'Private local model listeners'),
+                    if mac_only or getattr(self.server.engine,'windows_hybrid',False) else 'Private local model listeners'),
                 'gpu_task_target_percent':self.server.engine.gpu_percent,
                 'ready':ready, 'output_dispatcher':delivery,
                 'chat_only':getattr(self.server.engine, 'chat_only', False)})
@@ -1586,6 +1629,8 @@ def main():
     ap.add_argument('--windows-chat-key-file', help='Private Windows worker bearer-key file')
     ap.add_argument('--windows-chat-cert', help='Enrolled Windows worker TLS certificate')
     ap.add_argument('--windows-chat-ready-file', help='Trusted, short-lived Windows availability lease')
+    ap.add_argument('--windows-hybrid', action='store_true',
+                    help='Opt in enrolled Windows for automatic chat and continuous research alongside local workers')
     ap.add_argument('--windows-approved-manuals', action='store_true',
                     help='Allow the enrolled Windows chat worker to receive approved manual excerpts')
     ap.add_argument('--interactive-amd2', action='store_true',
@@ -1608,15 +1653,20 @@ def main():
                                or args.gpu_only or args.interactive_amd2):
         ap.error('--mac-chat-only requires --chat-only --workers 1 and no GPU-only or AMD2 option')
     windows_options = (args.windows_chat_cert, args.windows_chat_key_file, args.windows_chat_ready_file)
+    if args.windows_hybrid and (args.mac_chat_only or args.chat_only or not all(windows_options)):
+        ap.error('Windows hybrid requires local research mode and all three Windows enrollment settings')
     if args.windows_approved_manuals and not all(windows_options):
         ap.error('Approved Windows manuals require all three Windows enrollment options')
     if any(windows_options):
-        if not all(windows_options) or not args.mac_chat_only:
-            ap.error('Windows chat requires Mac-only chat and all three Windows settings')
+        if not all(windows_options) or not (args.mac_chat_only or args.windows_hybrid):
+            ap.error('Windows enrollment requires Mac-only chat or explicit hybrid mode and all three Windows settings')
         try:
             WINDOWS_CHAT_CLIENT = WindowsChatClient(*windows_options)
         except (OSError, ValueError):
             ap.error('Windows chat enrollment cannot be loaded')
+        if args.windows_hybrid:
+            RESEARCH_WORKERS['windows'] = WINDOWS_CHAT
+            WORKER_LOCKS.setdefault(WINDOWS_CHAT,threading.RLock())
     try:
         sampling = SamplingProfile(args.sampling_temperature, args.sampling_top_k,
                                    args.sampling_top_p, args.sampling_min_p, args.sampling_seed,
@@ -1633,7 +1683,7 @@ def main():
     engine = Engine(args.db,args.secret,args.gpu_percent,args.knowledge_file,
                     gpu_only=args.gpu_only,interactive_amd2=args.interactive_amd2,
                     sampling_profile=sampling, manual_index=manual_index, mac_chat_only=args.mac_chat_only,
-                    windows_approved_manuals=args.windows_approved_manuals)
+                    windows_approved_manuals=args.windows_approved_manuals,windows_hybrid=args.windows_hybrid)
     engine.chat_only = args.chat_only
     for _ in range(args.workers):
         threading.Thread(target=engine.worker_loop, daemon=True).start()

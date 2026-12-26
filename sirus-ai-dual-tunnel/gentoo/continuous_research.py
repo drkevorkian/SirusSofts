@@ -914,7 +914,7 @@ class ContinuousResearch:
     def claim(self, *, now=None, worker=None, model_id=None):
         # Production dispatchers claim for one real, independently available
         # endpoint. The optional unbound path supports offline ledger callers.
-        if worker is not None and worker not in ("cpu","nvidia","amd","mac","amd2"):
+        if worker is not None and worker not in ("cpu","nvidia","amd","mac","amd2","windows"):
             raise ValueError("Unknown local research worker")
         supplied_now = now  # Explicit timestamps are supported for offline ledger callers.
         # GPU telemetry can execute a bounded local subprocess. Probe BEFORE
@@ -1404,7 +1404,7 @@ class ContinuousResearch:
             worker_counts=[dict(r) for r in db.execute("""SELECT worker,
                 sum(CASE WHEN state='leased' AND lease_until>? THEN 1 ELSE 0 END) active,
                 sum(CASE WHEN state='completed' AND updated>=? THEN 1 ELSE 0 END) completed_hour
-                FROM cr_jobs WHERE worker IN ('cpu','amd','nvidia','mac','amd2')
+                FROM cr_jobs WHERE worker IN ('cpu','amd','nvidia','mac','amd2','windows')
                 AND ((state='leased' AND lease_until>?) OR (state='completed' AND updated>=?))
                 GROUP BY worker""",(report_time,report_time-3600,report_time,report_time-3600))]
             recent_jobs=db.execute("""SELECT j.id,j.cycle,j.state,

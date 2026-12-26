@@ -327,6 +327,33 @@ before allowing any Windows output. Neither enrollment nor the options on their
 own change public ingress or authorize worker-side tools. Keep the existing Mac
 launcher and gateway backups until end-to-end verification is complete.
 
+### Optional Windows hybrid GPU chat and continuous research
+
+The explicit Gentoo `--windows-hybrid` mode requires the same three previously
+enrolled Windows settings, an independently renewed root-owned 30-second
+availability lease, and ordinary local research mode (not Mac-only chat).
+The fixed pinned HTTPS tunnel serves automatic chat and bounded autonomous
+research passes, using the existing shared endpoint lock, exact advertised
+model identity, chat priority, resource admission and fenced SQLite leases.
+Explicit local chat targeting remains local; private knowledge augmentation
+and manual-backed chat stay local unless approved separately. A Windows
+generation that may have started is never submitted to a second chat worker.
+Research uses measured context capacity without slicing approved source text.
+The existing local VRAM gate remains fail-closed, including on automatic
+targeting; no Windows free-memory figure is fabricated.
+
+After the reviewed JARVIS runtime has been independently deployed, the
+root-only `gentoo/enable-windows-hybrid.py` activation helper can reuse the
+previously enrolled Windows certificate and bearer *file paths* from the
+local OpenRC launcher backup. It performs authenticated remote inference,
+creates a separate renewable availability lease, drains existing work before
+restarting only the input router, and enables the existing automatic research
+pool with two GPU slots. It refuses unexpected installed source or settings.
+The helper does not modify model files, SSH, inference workers, private
+credentials, the production website or Sentinel. Preserve the previous
+launcher and research settings for rollback. This is not proof of live
+routing until a Windows-attributed chat and a native research lease are seen.
+
 ### Follow up on the exact page of an approved manual
 
 In an administrator chat, **Ask about this page** on a retrieved PDF card
